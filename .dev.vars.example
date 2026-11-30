@@ -1,0 +1,6 @@
+# Local Worker variables. Do not commit real credentials.
+GOOGLE_CLIENT_ID=your-google-oauth-client-id
+GOOGLE_CLIENT_SECRET=your-google-oauth-client-secret
+GOOGLE_REDIRECT_URI=http://localhost:5173/api/auth/google/callback
+ADMIN_EMAILS=your-admin-google-email@example.com
+EMAIL_FROM=Member Store <noreply@your-verified-domain.com>

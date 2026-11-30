@@ -1,0 +1,567 @@
+import { createRemoteJWKSet, jwtVerify } from "jose";
+
+interface User {
+  id: string; google_sub: string; email: string; name: string; avatar_url: string | null;
+  role: string; member_tier: string; points_balance: number; status: string;
+}
+interface Env {
+  DB: D1Database;
+  ASSETS: Fetcher;
+  GOOGLE_CLIENT_ID: string;
+  GOOGLE_CLIENT_SECRET: string;
+  GOOGLE_REDIRECT_URI: string;
+  ADMIN_EMAILS?: string;
+  EMAIL_FROM?: string;
+  EMAIL?: { send(message: { to: string; from: string; subject: string; text: string; html?: string }): Promise<{ messageId: string }> };
+}
+const GOOGLE_JWKS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
+const SESSION_COOKIE = "member_session";
+const FLOW_COOKIE = "member_google_flow";
+const DAY = 86400;
+
+const json = (data: unknown, status = 200, headers: HeadersInit = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
+const fail = (message: string, status = 400) => json({ ok: false, error: message }, status);
+const id = () => crypto.randomUUID();
+const now = () => new Date().toISOString();
+const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+const randomToken = () => { const bytes = new Uint8Array(32); crypto.getRandomValues(bytes); return b64url(bytes); };
+async function sha256(value: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return b64url(new Uint8Array(digest));
+}
+function cookie(req: Request, name: string) {
+  const source = req.headers.get("cookie") || "";
+  const item = source.split(";").map(v => v.trim()).find(v => v.startsWith(name + "="));
+  return item ? decodeURIComponent(item.slice(name.length + 1)) : null;
+}
+function cookieHeader(req: Request, name: string, value: string, maxAge: number) {
+  const secure = new URL(req.url).protocol === "https:" ? "; Secure" : "";
+  return name + "=" + encodeURIComponent(value) + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + maxAge + secure;
+}
+function htmlEscape(value: string) {
+  return value.replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c] || c));
+}
+async function getUser(req: Request, env: Env): Promise<User | null> {
+  const token = cookie(req, SESSION_COOKIE);
+  if (!token) return null;
+  const hash = await sha256(token);
+  return env.DB.prepare(
+    "SELECT u.id,u.google_sub,u.email,u.name,u.avatar_url,u.role,u.member_tier,u.points_balance,u.status " +
+    "FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at > datetime('now') AND u.status='active' LIMIT 1"
+  ).bind(hash).first<User>();
+}
+function isAdmin(user: User | null) { return !!user && (user.role === "admin" || user.role === "super_admin"); }
+async function logActivity(env: Env, actor: User | null, action: string, entityType: string, entityId: string | null, summary: string) {
+  await env.DB.prepare(
+    "INSERT INTO activity_logs(id,actor_id,actor_name,action,entity_type,entity_id,summary) VALUES(?,?,?,?,?,?,?)"
+  ).bind(id(), actor?.id || null, actor?.name || "System", action, entityType, entityId, summary).run();
+}
+async function sendEmail(env: Env, userId: string | null, to: string, subject: string, text: string, templateKey: string) {
+  const logId = id();
+  if (!env.EMAIL || !env.EMAIL_FROM) {
+    await env.DB.prepare("INSERT INTO email_logs(id,user_id,recipient,subject,template_key,status,error_message) VALUES(?,?,?,?,?,'not_configured','Configure EMAIL binding and EMAIL_FROM')").bind(logId,userId,to,subject,templateKey).run();
+    return;
+  }
+  try {
+    const html = "<div style='font-family:Arial,sans-serif;color:#26384a;line-height:1.7;max-width:600px;margin:auto;padding:24px'><h2 style='color:#4c91c8'>Member Digital Store</h2><p>" + htmlEscape(text).replace(/\n/g,"<br>") + "</p><hr><small>อีเมลอัตโนมัติจากระบบ Member</small></div>";
+    const result = await env.EMAIL.send({ to, from: env.EMAIL_FROM, subject, text, html });
+    await env.DB.prepare("INSERT INTO email_logs(id,user_id,recipient,subject,template_key,status,provider_id) VALUES(?,?,?,?,?,'sent',?)").bind(logId,userId,to,subject,templateKey,result.messageId).run();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown email error";
+    await env.DB.prepare("INSERT INTO email_logs(id,user_id,recipient,subject,template_key,status,error_message) VALUES(?,?,?,?,?,'failed',?)").bind(logId,userId,to,subject,templateKey,message).run();
+  }
+}
+async function notify(env: Env, userId: string | null, title: string, body: string, type = "info", link: string | null = null, email = false) {
+  await env.DB.prepare("INSERT INTO notifications(id,user_id,title,body,type,link) VALUES(?,?,?,?,?,?)")
+    .bind(id(),userId,title,body,type,link).run();
+  if (email && userId) {
+    const user = await env.DB.prepare("SELECT id,email FROM users WHERE id=?").bind(userId).first<{id:string;email:string}>();
+    if (user) await sendEmail(env,user.id,user.email,title,body,"order-status");
+  }
+}
+async function requireUser(req: Request, env: Env) {
+  const user = await getUser(req, env);
+  return user;
+}
+function originAllowed(req: Request) {
+  const origin = req.headers.get("origin");
+  return !origin || origin === new URL(req.url).origin;
+}
+async function bodyJson(req: Request): Promise<Record<string, unknown>> {
+  try { return await req.json() as Record<string, unknown>; } catch { return {}; }
+}
+async function googleStart(req: Request, env: Env) {
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REDIRECT_URI) return fail("ยังไม่ได้ตั้งค่า Google OAuth ใน Cloudflare Worker", 503);
+  const state = randomToken();
+  const nonce = randomToken();
+  const verifier = randomToken();
+  const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  url.searchParams.set("client_id", env.GOOGLE_CLIENT_ID);
+  url.searchParams.set("redirect_uri", env.GOOGLE_REDIRECT_URI);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", "openid email profile");
+  url.searchParams.set("state", state);
+  url.searchParams.set("nonce", nonce);
+  url.searchParams.set("code_challenge", challenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  url.searchParams.set("prompt", "select_account");
+  return new Response(null, { status: 302, headers: {
+    location: url.toString(),
+    "set-cookie": cookieHeader(req,FLOW_COOKIE,[state,nonce,verifier].join("."),600),
+    "cache-control":"no-store"
+  }});
+}
+async function googleCallback(req: Request, env: Env) {
+  const url = new URL(req.url);
+  const state = url.searchParams.get("state");
+  const code = url.searchParams.get("code");
+  const parts = (cookie(req,FLOW_COOKIE) || "").split(".");
+  const clearFlow = cookieHeader(req,FLOW_COOKIE,"",0);
+  if (!code || !state || parts.length !== 3 || state !== parts[0]) return new Response("Google sign-in verification failed. Please try again.", { status: 400, headers: { "set-cookie": clearFlow } });
+  try {
+    const form = new URLSearchParams();
+    form.set("code",code);
+    form.set("client_id",env.GOOGLE_CLIENT_ID);
+    form.set("client_secret",env.GOOGLE_CLIENT_SECRET);
+    form.set("redirect_uri",env.GOOGLE_REDIRECT_URI);
+    form.set("grant_type","authorization_code");
+    form.set("code_verifier",parts[2]);
+    const tokenResponse = await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:form});
+    if (!tokenResponse.ok) throw new Error("Google token exchange failed");
+    const tokenData = await tokenResponse.json() as { id_token?: string };
+    if (!tokenData.id_token) throw new Error("Google did not return an ID token");
+    const verified = await jwtVerify(tokenData.id_token,GOOGLE_JWKS,{
+      issuer:["https://accounts.google.com","accounts.google.com"],
+      audience:env.GOOGLE_CLIENT_ID,
+      nonce:parts[1]
+    });
+    const claims = verified.payload;
+    const sub = String(claims.sub || "");
+    const email = String(claims.email || "").toLowerCase();
+    const name = String(claims.name || email.split("@")[0] || "Member");
+    const avatar = typeof claims.picture === "string" ? claims.picture : null;
+    if (!sub || !email || claims.email_verified !== true) throw new Error("Google account email is not verified");
+    const userId = id();
+    await env.DB.prepare(
+      "INSERT INTO users(id,google_sub,email,email_verified,name,avatar_url,last_login_at) VALUES(?,?,?,1,?,?,?) " +
+      "ON CONFLICT(google_sub) DO UPDATE SET email=excluded.email,email_verified=1,avatar_url=excluded.avatar_url,last_login_at=excluded.last_login_at,updated_at=datetime('now')"
+    ).bind(userId,sub,email,name,avatar,now()).run();
+    const user = await env.DB.prepare("SELECT id,name,email,role FROM users WHERE google_sub=?").bind(sub).first<{id:string;name:string;email:string;role:string}>();
+    if (!user) throw new Error("Unable to create member profile");
+    const adminEmails = (env.ADMIN_EMAILS || "").split(",").map(v=>v.trim().toLowerCase()).filter(Boolean);
+    if (adminEmails.includes(email)) await env.DB.prepare("UPDATE users SET role='admin',updated_at=datetime('now') WHERE id=?").bind(user.id).run();
+    const sessionToken = randomToken();
+    await env.DB.prepare("INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES(?,?,?,datetime('now','+7 days'))")
+      .bind(id(),user.id,await sha256(sessionToken)).run();
+    await logActivity(env,{id:user.id,name:user.name} as User,"login","user",user.id,"เข้าสู่ระบบด้วย Google");
+    const headers = new Headers({ location:"/", "cache-control":"no-store" });
+    headers.append("set-cookie",clearFlow);
+    headers.append("set-cookie",cookieHeader(req,SESSION_COOKIE,sessionToken,7*DAY));
+    return new Response(null,{status:302,headers});
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unable to verify Google account";
+    return new Response("Sign-in failed: " + message, { status: 400, headers: { "set-cookie": clearFlow } });
+  }
+}
+
+async function createOrder(req: Request, env: Env, user: User) {
+  const data = await bodyJson(req);
+  const items = Array.isArray(data.items) ? data.items.slice(0,20) as Array<{productId?:string;quantity?:number;note?:string}> : [];
+  if (!items.length) return fail("กรุณาเลือกสินค้าอย่างน้อย 1 รายการ");
+  let subtotal = 0;
+  const prepared: Array<{product: {id:string;name:string;category:string;price:number;reseller_price:number;stock:number|null;delivery_type:string};qty:number;unit:number;note:string}> = [];
+  for (const item of items) {
+    const product = await env.DB.prepare("SELECT id,name,category,price,reseller_price,stock,delivery_type FROM products WHERE id=? AND is_active=1").bind(item.productId || "").first<{id:string;name:string;category:string;price:number;reseller_price:number;stock:number|null;delivery_type:string}>();
+    const qty = Math.max(1,Math.min(20,Number(item.quantity)||1));
+    if (!product) return fail("มีสินค้าบางรายการไม่พร้อมจำหน่าย",409);
+    if (product.stock !== null && product.stock < qty) return fail("สินค้า " + product.name + " มีสต็อกไม่เพียงพอ",409);
+    const unit = user.role === "reseller" && product.reseller_price > 0 ? product.reseller_price : product.price;
+    subtotal += unit * qty;
+    prepared.push({product,qty,unit,note:String(item.note||"").slice(0,500)});
+  }
+  let discount = 0;
+  let couponId: string | null = null;
+  if (typeof data.couponCode === "string" && data.couponCode.trim()) {
+    const coupon = await env.DB.prepare("SELECT * FROM coupons WHERE code=? COLLATE NOCASE AND is_active=1 AND (starts_at IS NULL OR starts_at<=datetime('now')) AND (ends_at IS NULL OR ends_at>=datetime('now'))").bind(data.couponCode.trim()).first<{id:string;discount_type:string;discount_value:number;min_order_amount:number;max_discount:number|null;usage_limit:number|null;used_count:number;per_user_limit:number}>();
+    if (!coupon || subtotal < coupon.min_order_amount || (coupon.usage_limit !== null && coupon.used_count >= coupon.usage_limit)) return fail("คูปองไม่ถูกต้องหรือไม่เข้าเงื่อนไข",422);
+    const used = await env.DB.prepare("SELECT COUNT(*) AS total FROM coupon_redemptions WHERE coupon_id=? AND user_id=?").bind(coupon.id,user.id).first<{total:number}>();
+    if ((used?.total || 0) >= coupon.per_user_limit) return fail("คุณใช้คูปองนี้ครบสิทธิ์แล้ว",422);
+    discount = coupon.discount_type === "percent" ? Math.floor(subtotal * coupon.discount_value / 100) : coupon.discount_value;
+    if (coupon.max_discount !== null) discount = Math.min(discount,coupon.max_discount);
+    discount = Math.min(discount,subtotal);
+    couponId = coupon.id;
+  }
+  const orderId = id();
+  const orderNumber = "MB-" + new Date().toISOString().slice(2,10).replace(/-/g,"") + "-" + crypto.randomUUID().slice(0,6).toUpperCase();
+  const total = Math.max(0,subtotal-discount);
+  const category = prepared.every(v=>v.product.category===prepared[0].product.category) ? prepared[0].product.category : "mixed";
+  const statements = [
+    env.DB.prepare("INSERT INTO orders(id,order_number,user_id,reseller_id,category,status,payment_status,subtotal,discount_amount,total_amount,coupon_id,customer_note) VALUES(?,?,?,?,?,'pending_payment','unpaid',?,?,?, ?,?)")
+      .bind(orderId,orderNumber,user.id,user.role==="reseller"?user.id:null,category,subtotal,discount,total,couponId,String(data.note||"").slice(0,500)),
+    env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,from_status,to_status,note) VALUES(?,?,?,NULL,'pending_payment','สร้างคำสั่งซื้อ')").bind(id(),orderId,user.id)
+  ];
+  for (const item of prepared) {
+    statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,product_category,quantity,unit_price,total_price,item_note) VALUES(?,?,?,?,?,?,?, ?,?)")
+      .bind(id(),orderId,item.product.id,item.product.name,item.product.category,item.qty,item.unit,item.unit*item.qty,item.note));
+    if (item.product.stock !== null) statements.push(env.DB.prepare("UPDATE products SET stock=stock-? WHERE id=? AND stock>=?").bind(item.qty,item.product.id,item.qty));
+  }
+  if (couponId) {
+    statements.push(env.DB.prepare("INSERT INTO coupon_redemptions(id,coupon_id,user_id,order_id,discount_amount) VALUES(?,?,?,?,?)").bind(id(),couponId,user.id,orderId,discount));
+    statements.push(env.DB.prepare("UPDATE coupons SET used_count=used_count+1 WHERE id=?").bind(couponId));
+  }
+  await env.DB.batch(statements);
+  await env.DB.prepare("INSERT INTO payments(id,order_id,amount,method,status) VALUES(?,?,?,'manual_transfer','pending')").bind(id(),orderId,total).run();
+  await notify(env,null,"มีคำสั่งซื้อใหม่",orderNumber + " • " + user.name + " • ฿" + (total/100).toFixed(2),"order","/admin/orders");
+  return json({ok:true,orderId,orderNumber,total,status:"pending_payment"},201);
+}
+
+async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const url = new URL(req.url);
+  const path = url.pathname;
+  const method = req.method;
+  if (path === "/api/health") return json({ok:true,service:"Member API",database:"Cloudflare D1"});
+  if (path === "/api/auth/google" && method === "GET") return googleStart(req,env);
+  if (path === "/api/auth/google/callback" && method === "GET") return googleCallback(req,env);
+  if (method === "POST" && !originAllowed(req)) return fail("คำขอไม่ผ่านการตรวจสอบต้นทาง",403);
+  if (path === "/api/auth/logout" && method === "POST") {
+    const token = cookie(req,SESSION_COOKIE);
+    if (token) await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await sha256(token)).run();
+    return json({ok:true},{ } as never, { "set-cookie":cookieHeader(req,SESSION_COOKIE,"",0) });
+  }
+  const user = await requireUser(req,env);
+  const admin = isAdmin(user);
+
+  if (path === "/api/me" && method === "GET") return user ? json({ok:true,user}) : fail("กรุณาเข้าสู่ระบบด้วย Google",401);
+  if (path === "/api/profile" && method === "PATCH") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const data = await bodyJson(req);
+    const name = String(data.name||"").trim().slice(0,80);
+    if (name.length < 2) return fail("ชื่อควรมีอย่างน้อย 2 ตัวอักษร");
+    await env.DB.prepare("UPDATE users SET name=?,updated_at=datetime('now') WHERE id=?").bind(name,user.id).run();
+    await logActivity(env,user,"update_profile","user",user.id,"แก้ไขชื่อสมาชิก");
+    return json({ok:true,name});
+  }
+  if (path === "/api/products" && method === "GET") {
+    const category = url.searchParams.get("category");
+    const query = url.searchParams.get("q");
+    let sql = "SELECT id,sku,name,slug,description,category,image_url,price,reseller_price,stock,delivery_type,download_url,license_type,metadata_json FROM products WHERE is_active=1";
+    const params: unknown[] = [];
+    if (category && ["app","game_topup","font"].includes(category)) { sql += " AND category=?"; params.push(category); }
+    if (query) { sql += " AND (name LIKE ? OR description LIKE ?)"; params.push("%"+query+"%","%"+query+"%"); }
+    sql += " ORDER BY sort_order ASC,created_at DESC LIMIT 100";
+    const result = await env.DB.prepare(sql).bind(...params).all();
+    return json({ok:true,products:result.results||[]});
+  }
+  if (path === "/api/products" && method === "POST") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const d = await bodyJson(req);
+    if (!String(d.name||"").trim() || !["app","game_topup","font"].includes(String(d.category))) return fail("ข้อมูลสินค้าไม่ครบ");
+    const productId = id();
+    const slug = String(d.slug||d.name).toLowerCase().trim().replace(/[^a-z0-9ก-๙]+/g,"-").replace(/^-|-$/g,"") + "-" + productId.slice(0,5);
+    await env.DB.prepare("INSERT INTO products(id,sku,name,slug,description,category,image_url,price,reseller_price,stock,delivery_type,download_url,license_type,metadata_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(productId,String(d.sku||"").slice(0,60)||null,String(d.name).slice(0,120),slug,String(d.description||"").slice(0,2000),String(d.category),String(d.image_url||"")||null,Math.max(0,Number(d.price)||0),Math.max(0,Number(d.reseller_price)||0),d.stock===null?null:Math.max(0,Number(d.stock)||0),String(d.delivery_type||"manual"),String(d.download_url||"")||null,String(d.license_type||"")||null,JSON.stringify(d.metadata||{})).run();
+    await logActivity(env,user,"create_product","product",productId,"เพิ่มสินค้า "+String(d.name));
+    return json({ok:true,id:productId},201);
+  }
+  if (path === "/api/orders" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const sql = admin
+      ? "SELECT o.*,u.name AS customer_name,u.email AS customer_email,(SELECT COUNT(*) FROM order_items i WHERE i.order_id=o.id) AS item_count FROM orders o JOIN users u ON u.id=o.user_id ORDER BY o.created_at DESC LIMIT 100"
+      : "SELECT o.*,(SELECT COUNT(*) FROM order_items i WHERE i.order_id=o.id) AS item_count FROM orders o WHERE o.user_id=? ORDER BY o.created_at DESC LIMIT 100";
+    const result = admin ? await env.DB.prepare(sql).all() : await env.DB.prepare(sql).bind(user.id).all();
+    return json({ok:true,orders:result.results||[]});
+  }
+  if (path === "/api/orders" && method === "POST") return user ? createOrder(req,env,user) : fail("กรุณาเข้าสู่ระบบ",401);
+  const statusMatch = path.match(/^\/api\/admin\/orders\/([^/]+)\/status$/);
+  if (statusMatch && method === "PATCH") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const orderId = statusMatch[1];
+    const d = await bodyJson(req);
+    const status = String(d.status||"");
+    const allowed = ["pending_payment","payment_review","paid","processing","game_completed","email_retrieved","delivered","completed","issue","cancelled","refund_pending","refunded"];
+    if (!allowed.includes(status)) return fail("สถานะไม่ถูกต้อง");
+    const order = await env.DB.prepare("SELECT id,user_id,order_number,status,total_amount FROM orders WHERE id=?").bind(orderId).first<{id:string;user_id:string;order_number:string;status:string;total_amount:number}>();
+    if (!order) return fail("ไม่พบคำสั่งซื้อ",404);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE orders SET status=?,payment_status=CASE WHEN ? IN ('paid','processing','game_completed','email_retrieved','delivered','completed') THEN 'paid' ELSE payment_status END,updated_at=datetime('now'),completed_at=CASE WHEN ? IN ('completed','game_completed','email_retrieved') THEN datetime('now') ELSE completed_at END,admin_note=COALESCE(?,admin_note) WHERE id=?").bind(status,status,status,String(d.note||"")||null,orderId),
+      env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,from_status,to_status,note) VALUES(?,?,?,?,?,?)").bind(id(),orderId,user!.id,order.status,status,String(d.note||"")),
+      env.DB.prepare("INSERT INTO payments(id,order_id,amount,method,status,checked_by,paid_at) SELECT ?,id,total_amount,'manual_transfer','verified',?,datetime('now') FROM orders WHERE id=? AND ? IN ('paid','processing','game_completed','email_retrieved','delivered','completed')").bind(id(),user!.id,orderId,status)
+    ]);
+    const labels: Record<string,string> = { paid:"ชำระเงินแล้ว",processing:"กำลังดำเนินการ",game_completed:"เติมเกมสำเร็จ",email_retrieved:"ดึงเมลเรียบร้อย",delivered:"ส่งมอบสินค้าแล้ว",completed:"คำสั่งซื้อสำเร็จ",issue:"พบปัญหาในคำสั่งซื้อ",cancelled:"คำสั่งซื้อถูกยกเลิก",refund_pending:"อยู่ระหว่างตรวจสอบการคืนเงิน",refunded:"คืนเงินเรียบร้อย",payment_review:"กำลังตรวจสอบการชำระเงิน" };
+    await notify(env,order.user_id,"อัปเดตคำสั่งซื้อ "+order.order_number,labels[status]||status,"order","/orders",true);
+    await logActivity(env,user,"update_order_status","order",orderId,"เปลี่ยนสถานะเป็น "+status);
+    return json({ok:true,status});
+  }
+  const deliveryMatch = path.match(/^\/api\/admin\/orders\/([^/]+)\/deliver$/);
+  if (deliveryMatch && method === "POST") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const orderId = deliveryMatch[1];
+    const d = await bodyJson(req);
+    const order = await env.DB.prepare("SELECT id,user_id,order_number FROM orders WHERE id=?").bind(orderId).first<{id:string;user_id:string;order_number:string}>();
+    if (!order) return fail("ไม่พบคำสั่งซื้อ",404);
+    const items = await env.DB.prepare("SELECT oi.id,oi.product_id,p.delivery_type,p.download_url FROM order_items oi JOIN products p ON p.id=oi.product_id WHERE oi.order_id=?").bind(orderId).all<{id:string;product_id:string;delivery_type:string;download_url:string|null}>();
+    const resultPayload: Array<Record<string,string>> = [];
+    for (const item of items.results||[]) {
+      if (item.delivery_type === "auto" && !item.download_url) {
+        const license = await env.DB.prepare("SELECT id,secret_value FROM product_licenses WHERE product_id=? AND status='available' LIMIT 1").bind(item.product_id).first<{id:string;secret_value:string}>();
+        if (license) {
+          const assigned = await env.DB.prepare("UPDATE product_licenses SET status='delivered',order_id=?,delivered_at=datetime('now') WHERE id=? AND status='available'").bind(orderId,license.id).run();
+          if ((assigned.meta?.changes||0)>0) resultPayload.push({type:"license",value:license.secret_value});
+        }
+      } else if (item.download_url) resultPayload.push({type:"download",value:item.download_url});
+    }
+    await env.DB.batch([
+      env.DB.prepare("UPDATE orders SET status='delivered',delivery_note=?,updated_at=datetime('now') WHERE id=?").bind(String(d.note||"").slice(0,2000),orderId),
+      env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,from_status,to_status,note) VALUES(?,?,?,'processing','delivered',?)").bind(id(),orderId,user!.id,String(d.note||"ส่งมอบสินค้าเรียบร้อย")),
+      env.DB.prepare("INSERT INTO delivery_jobs(id,order_id,mode,status,result_json,completed_at) VALUES(?,?,'manual','completed',?,datetime('now'))").bind(id(),orderId,JSON.stringify(resultPayload))
+    ]);
+    await notify(env,order.user_id,"ส่งมอบสินค้าเรียบร้อยแล้ว",order.order_number+" ดำเนินการส่งมอบเรียบร้อย กรุณาเข้าสู่ระบบเพื่อดูรายละเอียด","success","/orders",true);
+    await logActivity(env,user,"deliver_order","order",orderId,"ส่งมอบสินค้า "+order.order_number);
+    return json({ok:true,delivered:true,result:resultPayload});
+  }
+  const orderDetail = path.match(/^\/api\/orders\/([^/]+)$/);
+  if (orderDetail && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const order = await env.DB.prepare("SELECT * FROM orders WHERE id=?").bind(orderDetail[1]).first<Record<string,unknown>>();
+    if (!order || (!admin && order.user_id !== user.id)) return fail("ไม่พบคำสั่งซื้อ",404);
+    const [items,events] = await Promise.all([
+      env.DB.prepare("SELECT * FROM order_items WHERE order_id=?").bind(orderDetail[1]).all(),
+      env.DB.prepare("SELECT from_status,to_status,note,created_at FROM order_events WHERE order_id=? ORDER BY created_at ASC").bind(orderDetail[1]).all()
+    ]);
+    return json({ok:true,order,items:items.results||[],events:events.results||[]});
+  }
+  if (path === "/api/notifications" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const rows = await env.DB.prepare("SELECT * FROM notifications WHERE user_id=? OR (user_id IS NULL AND ?=1) ORDER BY created_at DESC LIMIT 50").bind(user.id,admin?1:0).all();
+    return json({ok:true,notifications:rows.results||[]});
+  }
+  const notifRead = path.match(/^\/api\/notifications\/([^/]+)\/read$/);
+  if (notifRead && method === "POST") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    await env.DB.prepare("UPDATE notifications SET read_at=datetime('now') WHERE id=? AND user_id=?").bind(notifRead[1],user.id).run();
+    return json({ok:true});
+  }
+  if (path === "/api/dashboard" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const [orders,spend,unread,recent] = await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS total FROM orders WHERE user_id=?").bind(user.id).first<{total:number}>(),
+      env.DB.prepare("SELECT COALESCE(SUM(total_amount),0) AS total FROM orders WHERE user_id=? AND payment_status='paid'").bind(user.id).first<{total:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS total FROM notifications WHERE user_id=? AND read_at IS NULL").bind(user.id).first<{total:number}>(),
+      env.DB.prepare("SELECT id,order_number,status,total_amount,created_at FROM orders WHERE user_id=? ORDER BY created_at DESC LIMIT 5").bind(user.id).all()
+    ]);
+    return json({ok:true,stats:{orders:orders?.total||0,spend:spend?.total||0,unread:unread?.total||0,points:user.points_balance},recent:recent.results||[]});
+  }
+  if (path === "/api/admin/stats" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const [members,orders,sales,pending,products,resellers] = await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS n FROM users").first<{n:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE date(created_at)=date('now')").first<{n:number}>(),
+      env.DB.prepare("SELECT COALESCE(SUM(total_amount),0) AS n FROM orders WHERE payment_status='paid' AND date(created_at)=date('now')").first<{n:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE status IN ('pending_payment','payment_review','processing')").first<{n:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM products WHERE is_active=1").first<{n:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM resellers WHERE status='approved'").first<{n:number}>()
+    ]);
+    return json({ok:true,stats:{members:members?.n||0,todayOrders:orders?.n||0,todaySales:sales?.n||0,pending:pending?.n||0,products:products?.n||0,resellers:resellers?.n||0}});
+  }
+  if (path === "/api/admin/members" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const q = url.searchParams.get("q");
+    const sql = "SELECT u.id,u.name,u.email,u.role,u.member_tier,u.points_balance,u.status,u.created_at,(SELECT COUNT(*) FROM orders o WHERE o.user_id=u.id) AS order_count FROM users u " + (q?"WHERE u.name LIKE ? OR u.email LIKE ? ":"") + "ORDER BY u.created_at DESC LIMIT 100";
+    const rows = q ? await env.DB.prepare(sql).bind("%"+q+"%","%"+q+"%").all() : await env.DB.prepare(sql).all();
+    return json({ok:true,members:rows.results||[]});
+  }
+  if (path === "/api/reseller/apply" && method === "POST") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const existing = await env.DB.prepare("SELECT id,status FROM resellers WHERE user_id=?").bind(user.id).first<{id:string;status:string}>();
+    if (existing) return json({ok:true,status:existing.status});
+    const code = "RS" + crypto.randomUUID().slice(0,7).toUpperCase();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO resellers(id,user_id,reseller_code,status) VALUES(?,?,?,'pending')").bind(id(),user.id,code),
+      env.DB.prepare("INSERT INTO reseller_wallets(user_id,balance) VALUES(?,0)").bind(user.id),
+      env.DB.prepare("INSERT INTO notifications(id,user_id,title,body,type) VALUES(?,NULL,'มีคำขอสมัครตัวแทนใหม่',?,'reseller')").bind(id(),user.name+" ส่งคำขอสมัครตัวแทน")
+    ]);
+    await logActivity(env,user,"apply_reseller","reseller",user.id,"สมัครเป็นตัวแทน");
+    return json({ok:true,status:"pending",code},201);
+  }
+  if (path === "/api/reseller/summary" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const [profile,wallet,sales] = await Promise.all([
+      env.DB.prepare("SELECT * FROM resellers WHERE user_id=?").bind(user.id).first(),
+      env.DB.prepare("SELECT balance FROM reseller_wallets WHERE user_id=?").bind(user.id).first(),
+      env.DB.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(total_amount),0) AS total FROM orders WHERE reseller_id=?").bind(user.id).first()
+    ]);
+    return json({ok:true,profile:profile||null,wallet:wallet||{balance:0},sales:sales||{count:0,total:0}});
+  }
+  if (path === "/api/coupons/validate" && method === "POST") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const d = await bodyJson(req);
+    const coupon = await env.DB.prepare("SELECT * FROM coupons WHERE code=? COLLATE NOCASE AND is_active=1 AND (starts_at IS NULL OR starts_at<=datetime('now')) AND (ends_at IS NULL OR ends_at>=datetime('now'))").bind(String(d.code||"")).first<Record<string,unknown>>();
+    if (!coupon) return fail("ไม่พบคูปองหรือหมดอายุแล้ว",404);
+    return json({ok:true,coupon:{code:coupon.code,title:coupon.title,discount_type:coupon.discount_type,discount_value:coupon.discount_value,min_order_amount:coupon.min_order_amount}});
+  }
+  if (path === "/api/admin/coupons" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const rows = await env.DB.prepare("SELECT * FROM coupons ORDER BY created_at DESC LIMIT 100").all();
+    return json({ok:true,coupons:rows.results||[]});
+  }
+  if (path === "/api/admin/coupons" && method === "POST") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const d = await bodyJson(req);
+    const code = String(d.code||"").trim().toUpperCase();
+    if (!code || !String(d.title||"").trim()) return fail("กรอกข้อมูลคูปองให้ครบ");
+    await env.DB.prepare("INSERT INTO coupons(id,code,title,discount_type,discount_value,min_order_amount,max_discount,usage_limit,per_user_limit,starts_at,ends_at,is_active) VALUES(?,?,?,?,?,?,?,?,?,?,?,1)")
+      .bind(id(),code,String(d.title),d.discountType==="percent"?"percent":"fixed",Math.max(1,Number(d.discountValue)||1),Math.max(0,Number(d.minOrderAmount)||0),d.maxDiscount?Number(d.maxDiscount):null,d.usageLimit?Number(d.usageLimit):null,Math.max(1,Number(d.perUserLimit)||1),String(d.startsAt||"")||null,String(d.endsAt||"")||null).run();
+    await logActivity(env,user,"create_coupon","coupon",code,"สร้างคูปอง "+code);
+    return json({ok:true},201);
+  }
+  if (path === "/api/points" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const rows = await env.DB.prepare("SELECT * FROM points_ledger WHERE user_id=? ORDER BY created_at DESC LIMIT 100").bind(user.id).all();
+    return json({ok:true,balance:user.points_balance,ledger:rows.results||[]});
+  }
+  if (path === "/api/vip" && method === "GET") {
+    const tiers = await env.DB.prepare("SELECT * FROM vip_tiers ORDER BY sort_order").all();
+    if (!user) return json({ok:true,tiers:tiers.results||[]});
+    const spend = await env.DB.prepare("SELECT COALESCE(SUM(total_amount),0) AS total FROM orders WHERE user_id=? AND payment_status='paid'").bind(user.id).first<{total:number}>();
+    const matched = await env.DB.prepare("SELECT * FROM vip_tiers WHERE min_spend<=? ORDER BY min_spend DESC LIMIT 1").bind(spend?.total||0).first();
+    return json({ok:true,tiers:tiers.results||[],current:matched||null,totalSpend:spend?.total||0});
+  }
+  if (path === "/api/reviews" && method === "GET") {
+    const productId = url.searchParams.get("productId");
+    const rows = await env.DB.prepare("SELECT r.*,u.name AS member_name FROM reviews r JOIN users u ON u.id=r.user_id WHERE r.status='published' " + (productId?"AND r.product_id=? ":"") + "ORDER BY r.created_at DESC LIMIT 100").bind(...(productId?[productId]:[])).all();
+    return json({ok:true,reviews:rows.results||[]});
+  }
+  if (path === "/api/reviews" && method === "POST") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const d = await bodyJson(req);
+    const rating = Math.max(1,Math.min(5,Number(d.rating)||5));
+    const eligible = await env.DB.prepare("SELECT oi.id FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.user_id=? AND oi.product_id=? AND o.payment_status='paid' LIMIT 1").bind(user.id,String(d.productId||"")).first();
+    if (!eligible) return fail("รีวิวได้เมื่อซื้อสินค้านี้แล้วเท่านั้น",403);
+    await env.DB.prepare("INSERT INTO reviews(id,user_id,product_id,order_id,rating,title,body,status) VALUES(?,?,?,?,?,?,?,'pending')").bind(id(),user.id,String(d.productId),null,rating,String(d.title||"").slice(0,100),String(d.body||"").slice(0,1000)).run();
+    return json({ok:true,status:"pending"},201);
+  }
+  if (path === "/api/affiliate" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    let profile = await env.DB.prepare("SELECT * FROM affiliate_profiles WHERE user_id=?").bind(user.id).first<Record<string,unknown>>();
+    if (!profile) {
+      const code = "AF" + crypto.randomUUID().slice(0,8).toUpperCase();
+      await env.DB.prepare("INSERT INTO affiliate_profiles(id,user_id,referral_code) VALUES(?,?,?)").bind(id(),user.id,code).run();
+      profile = await env.DB.prepare("SELECT * FROM affiliate_profiles WHERE user_id=?").bind(user.id).first<Record<string,unknown>>();
+    }
+    const total = await env.DB.prepare("SELECT COUNT(*) AS visits FROM affiliate_visits v JOIN affiliate_profiles p ON p.id=v.affiliate_id WHERE p.user_id=?").bind(user.id).first<{visits:number}>();
+    return json({ok:true,profile,visits:total?.visits||0});
+  }
+  if (path === "/api/affiliate/visit" && method === "POST") {
+    const d = await bodyJson(req);
+    const profile = await env.DB.prepare("SELECT id FROM affiliate_profiles WHERE referral_code=? AND status='active'").bind(String(d.code||"")).first<{id:string}>();
+    if (profile) await env.DB.prepare("INSERT INTO affiliate_visits(id,affiliate_id) VALUES(?,?)").bind(id(),profile.id).run();
+    return json({ok:true});
+  }
+  if (path === "/api/flash-sales" && method === "GET") {
+    const rows = await env.DB.prepare("SELECT fs.id,fs.title,fs.starts_at,fs.ends_at,fs.status, fsi.product_id,fsi.sale_price,fsi.quota,fsi.sold_count,p.name AS product_name FROM flash_sales fs JOIN flash_sale_items fsi ON fsi.flash_sale_id=fs.id JOIN products p ON p.id=fsi.product_id WHERE fs.status IN ('scheduled','active') AND fs.ends_at>=datetime('now') ORDER BY fs.starts_at ASC LIMIT 100").all();
+    return json({ok:true,flashSales:rows.results||[]});
+  }
+  if (path === "/api/admin/flash-sales" && method === "POST") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const d = await bodyJson(req);
+    const flashId = id();
+    await env.DB.prepare("INSERT INTO flash_sales(id,title,starts_at,ends_at,status) VALUES(?,?,?,?,'scheduled')").bind(flashId,String(d.title||"Flash Sale"),String(d.startsAt),String(d.endsAt)).run();
+    if (d.productId) await env.DB.prepare("INSERT INTO flash_sale_items(id,flash_sale_id,product_id,sale_price,quota) VALUES(?,?,?,?,?)").bind(id(),flashId,String(d.productId),Math.max(0,Number(d.salePrice)||0),d.quota?Number(d.quota):null).run();
+    await logActivity(env,user,"create_flash_sale","flash_sale",flashId,"สร้าง Flash Sale");
+    return json({ok:true,id:flashId},201);
+  }
+  if (path === "/api/tickets" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const rows = admin
+      ? await env.DB.prepare("SELECT t.*,u.name AS member_name FROM tickets t JOIN users u ON u.id=t.user_id ORDER BY t.created_at DESC LIMIT 100").all()
+      : await env.DB.prepare("SELECT * FROM tickets WHERE user_id=? ORDER BY created_at DESC LIMIT 100").bind(user.id).all();
+    return json({ok:true,tickets:rows.results||[]});
+  }
+  if (path === "/api/tickets" && method === "POST") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const d = await bodyJson(req);
+    const ticketId = id();
+    const number = "TK-" + ticketId.slice(0,8).toUpperCase();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO tickets(id,ticket_number,user_id,order_id,subject,category,priority) VALUES(?,?,?,?,?,?,?)").bind(ticketId,number,user.id,String(d.orderId||"")||null,String(d.subject||"ไม่ระบุหัวข้อ").slice(0,160),String(d.category||"general"),String(d.priority||"normal")),
+      env.DB.prepare("INSERT INTO ticket_messages(id,ticket_id,sender_id,message) VALUES(?,?,?,?)").bind(id(),ticketId,user.id,String(d.message||"").slice(0,3000))
+    ]);
+    return json({ok:true,ticketId,ticketNumber:number},201);
+  }
+  if (path === "/api/refunds" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const rows = admin ? await env.DB.prepare("SELECT r.*,u.name AS member_name,o.order_number FROM refund_claims r JOIN users u ON u.id=r.user_id JOIN orders o ON o.id=r.order_id ORDER BY r.created_at DESC LIMIT 100").all()
+      : await env.DB.prepare("SELECT r.*,o.order_number FROM refund_claims r JOIN orders o ON o.id=r.order_id WHERE r.user_id=? ORDER BY r.created_at DESC").bind(user.id).all();
+    return json({ok:true,claims:rows.results||[]});
+  }
+  if (path === "/api/refunds" && method === "POST") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const d = await bodyJson(req);
+    const order = await env.DB.prepare("SELECT id,total_amount FROM orders WHERE id=? AND user_id=? AND payment_status='paid'").bind(String(d.orderId||""),user.id).first<{id:string;total_amount:number}>();
+    if (!order) return fail("ไม่พบออเดอร์ที่สามารถยื่นเคลมได้",404);
+    const claimId = id();
+    await env.DB.prepare("INSERT INTO refund_claims(id,claim_number,order_id,user_id,reason,details,evidence_url) VALUES(?,?,?,?,?,?,?)").bind(claimId,"RF-"+claimId.slice(0,8).toUpperCase(),order.id,user.id,String(d.reason||"other"),String(d.details||"").slice(0,2000),String(d.evidenceUrl||"")||null).run();
+    await env.DB.prepare("UPDATE orders SET status='refund_pending',updated_at=datetime('now') WHERE id=?").bind(order.id).run();
+    await notify(env,null,"มีคำขอคืนเงิน/เคลมใหม่","คำขอ "+claimId+" รอตรวจสอบ","refund","/admin/refunds");
+    return json({ok:true,claimId},201);
+  }
+  if (path === "/api/admin/activity" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const rows = await env.DB.prepare("SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 100").all();
+    return json({ok:true,activities:rows.results||[]});
+  }
+  if (path === "/api/admin/anomalies" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const minutes = Math.max(5,Math.min(240,Number(url.searchParams.get("minutes"))||30));
+    const rows = await env.DB.prepare("SELECT o.id,o.order_number,o.status,o.payment_status,o.created_at,u.name AS customer_name,u.email FROM orders o JOIN users u ON u.id=o.user_id WHERE o.status IN ('pending_payment','payment_review','processing') AND o.created_at < datetime('now',?) ORDER BY o.created_at ASC LIMIT 100").bind("-"+minutes+" minutes").all();
+    return json({ok:true,minutes,anomalies:rows.results||[]});
+  }
+  if (path === "/api/admin/delivery-jobs" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const rows = await env.DB.prepare("SELECT d.*,o.order_number FROM delivery_jobs d JOIN orders o ON o.id=d.order_id ORDER BY d.created_at DESC LIMIT 100").all();
+    return json({ok:true,jobs:rows.results||[]});
+  }
+  if (path === "/api/admin/resellers" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const rows = await env.DB.prepare("SELECT r.*,u.name,u.email FROM resellers r JOIN users u ON u.id=r.user_id ORDER BY r.created_at DESC").all();
+    return json({ok:true,resellers:rows.results||[]});
+  }
+  const resellerDecision = path.match(/^\/api\/admin\/resellers\/([^/]+)$/);
+  if (resellerDecision && method === "PATCH") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const d = await bodyJson(req);
+    const status = d.status === "approved" ? "approved" : "rejected";
+    await env.DB.prepare("UPDATE resellers SET status=?,approved_by=?,approved_at=CASE WHEN ?='approved' THEN datetime('now') ELSE approved_at END WHERE id=?").bind(status,user!.id,status,resellerDecision[1]).run();
+    const reseller = await env.DB.prepare("SELECT user_id FROM resellers WHERE id=?").bind(resellerDecision[1]).first<{user_id:string}>();
+    if (reseller) await notify(env,reseller.user_id,status==="approved"?"อนุมัติตัวแทนแล้ว":"ผลการสมัครตัวแทน","สถานะคำขอของคุณ: "+status,"reseller","/account",true);
+    return json({ok:true,status});
+  }
+  if (path === "/api/admin/overview" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const [members,orders,todaySales,pending,byCategory] = await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS n FROM users").first<{n:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM orders").first<{n:number}>(),
+      env.DB.prepare("SELECT COALESCE(SUM(total_amount),0) AS n FROM orders WHERE payment_status='paid' AND date(created_at)=date('now')").first<{n:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE status IN ('pending_payment','payment_review','processing')").first<{n:number}>(),
+      env.DB.prepare("SELECT category,COUNT(*) AS n FROM orders GROUP BY category").all()
+    ]);
+    return json({ok:true,members:members?.n||0,orders:orders?.n||0,todaySales:todaySales?.n||0,pending:pending?.n||0,byCategory:byCategory.results||[]});
+  }
+  return fail("ไม่พบ API endpoint",404);
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/")) {
+      try { return await handleApi(request,env,ctx); }
+      catch (error) {
+        console.error("Member API error",error);
+        return fail("ระบบขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง",500);
+      }
+    }
+    return env.ASSETS.fetch(request);
+  }
+};

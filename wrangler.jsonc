@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "member",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-11-30",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "member-system-db",
+      "database_id": "eceedc93-5a3b-48f5-a657-6d2f6d2b15b6",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "send_email": [
+    { "name": "EMAIL" }
+  ],
+  "vars": {
+    "GOOGLE_CLIENT_ID": "SET_GOOGLE_CLIENT_ID",
+    "GOOGLE_REDIRECT_URI": "https://YOUR-WORKER-DOMAIN/api/auth/google/callback",
+    "ADMIN_EMAILS": ""
+  },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": true },
+    "traces": { "enabled": true, "head_sampling_rate": 1 }
+  }
+}
