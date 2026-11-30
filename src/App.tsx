@@ -10,8 +10,8 @@ import {
 } from "lucide-react";
 
 type User = { id:string; name:string; email:string; avatar_url:string|null; role:string; member_tier:string; points_balance:number };
-type Product = { id:string; name:string; description:string; category:string; price:number; reseller_price:number; image_url?:string; stock:number|null; delivery_type:string };
-type Order = { id:string; order_number:string; status:string; payment_status:string; total_amount:number; created_at:string; item_count?:number };
+type Product = { id:string; name:string; description:string; category:string; price:number; reseller_price:number; flash_sale_price?:number|null; image_url?:string; stock:number|null; delivery_type:string };
+type Order = { id:string; order_number:string; status:string; payment_status:string; total_amount:number; created_at:string; category?:string; item_count?:number };
 type Page = "home"|"shop"|"orders"|"wallet"|"account"|"admin"|"admin-orders"|"admin-products"|"admin-members"|"more"|"coupons"|"points"|"vip"|"reviews"|"affiliate"|"flash-sales"|"tickets"|"refunds"|"activity"|"delivery"|"tracking"|"order-types"|"anomalies"|"reseller"|"my-products"|"notifications"|"inventory"|"finance"|"reseller-admin"|"support-admin"|"reports"|"settings"|"notifications-admin"|"reseller-wallet"|"reseller-sales"|"reseller-customers"|"reseller-promos"|"reseller-withdrawals";
 type DialogState = { title:string; description?:string; fields?:Array<{name:string;label:string;placeholder?:string;type?:string;required?:boolean}>; submitLabel?:string; onSubmit?:(data:Record<string,string>)=>Promise<void> } | null;
 const money = (value:number) => new Intl.NumberFormat("th-TH",{style:"currency",currency:"THB",maximumFractionDigits:2}).format((value||0)/100);
@@ -163,6 +163,7 @@ export default function App() {
   const [stats,setStats] = useState<Record<string,number>>({});
   const [search,setSearch] = useState("");
   const [category,setCategory] = useState("all");
+  const [orderCategory,setOrderCategory] = useState("all");
   const [dialog,setDialog] = useState<DialogState>(null);
   const [trackingOrder,setTrackingOrder] = useState<string|null>(null);
   const [toast,setToast] = useState("");
@@ -189,7 +190,7 @@ export default function App() {
   },[user]);
   const loadFeature = useCallback(async (id:Page) => {
     const config:Record<string,{label:string;endpoint:string;key:string}> = {
-      coupons:{label:"คูปองส่วนลด",endpoint:"/api/admin/coupons",key:"coupons"},
+      coupons:{label:"คูปองส่วนลด",endpoint:"/api/coupons",key:"coupons"},
       points:{label:"คะแนนสะสม",endpoint:"/api/points",key:"ledger"},
       vip:{label:"ระดับสมาชิก VIP",endpoint:"/api/vip",key:"tiers"},
       reviews:{label:"รีวิวสินค้า",endpoint:"/api/reviews",key:"reviews"},
@@ -235,7 +236,7 @@ export default function App() {
   const go = (next:Page) => { setPage(next); setFeatureRows([]); };
   const addToCart = (productId:string) => setCart(v=>({...v,[productId]:Math.min(20,(v[productId]||0)+1)}));
   const cartItems = useMemo(()=>products.filter(p=>(cart[p.id]||0)>0),[products,cart]);
-  const cartTotal = cartItems.reduce((sum,p)=>sum+(isReseller&&p.reseller_price>0?p.reseller_price:p.price)*(cart[p.id]||0),0);
+  const cartTotal = cartItems.reduce((sum,p)=>{const base=isReseller&&p.reseller_price>0?p.reseller_price:p.price;const price=p.flash_sale_price!==null&&p.flash_sale_price!==undefined?Math.min(base,p.flash_sale_price):base;return sum+price*(cart[p.id]||0);},0);
   const placeOrder = async () => {
     if (!cartItems.length) return;
     setLoading(true);
@@ -250,7 +251,7 @@ export default function App() {
   const openTicketThread = async (ticket:any) => {
     try {
       const result = await api("/api/tickets/"+ticket.id+"/messages");
-      const transcript = (result.messages||[]).map((message:any)=>message.sender_name+" · "+dateText(message.created_at)+"\\n"+message.message).join("\\n\\n");
+      const transcript = (result.messages||[]).map((message:any)=>message.sender_name+" · "+dateText(message.created_at)+"\n"+message.message).join("\n\n");
       setDialog({title:"Ticket "+ticket.ticket_number,description:transcript||"ยังไม่มีข้อความใน Ticket นี้",fields:[{name:"message",label:"ข้อความตอบกลับ",placeholder:"พิมพ์ข้อความถึงทีมงานหรือสมาชิก..."}],submitLabel:"ส่งข้อความ",onSubmit:async data=>{
         await api("/api/tickets/"+ticket.id+"/messages",{method:"POST",body:JSON.stringify(data)});
         await loadFeature("tickets");
@@ -303,7 +304,7 @@ export default function App() {
 
       {page==="shop" && <div className="page-stack">
         <section className="shop-toolbar"><div className="search-box"><Search size={18}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="ค้นหาสินค้า แอพ เกม หรือฟอนต์"/></div><div className="category-tabs">{[["all","ทั้งหมด"],["app","แอพพรีเมียม"],["game_topup","เติมเกม"],["font","ฟอนต์"]].map(([key,label])=><button key={key} className={category===key?"active":""} onClick={()=>setCategory(key)}>{label}</button>)}</div></section>
-        <div className="product-grid">{products.filter(p=>(category==="all"||p.category===category)&&(!search||p.name.toLowerCase().includes(search.toLowerCase()))).map(p=><article className="product-card" key={p.id}><div className="product-cover">{p.image_url?<img src={p.image_url} alt={p.name}/>:<div className={"product-placeholder "+p.category}><Package size={30}/></div>}<span>{categoryText[p.category]||p.category}</span></div><div className="product-info"><h3>{p.name}</h3><p>{p.description||"สินค้าดิจิทัลสำหรับสมาชิก"}</p><div className="product-bottom"><div><strong>{money(isReseller&&p.reseller_price>0?p.reseller_price:p.price)}</strong><small>{p.stock===null?"สินค้าพร้อมส่ง":"คงเหลือ "+p.stock+" ชิ้น"}</small></div><button className="add-button" onClick={()=>addToCart(p.id)} aria-label="เพิ่มลงตะกร้า"><Plus size={19}/></button></div></div></article>)}</div>
+        <div className="product-grid">{products.filter(p=>(category==="all"||p.category===category)&&(!search||p.name.toLowerCase().includes(search.toLowerCase()))).map(p=><article className="product-card" key={p.id}><div className="product-cover">{p.image_url?<img src={p.image_url} alt={p.name}/>:<div className={"product-placeholder "+p.category}><Package size={30}/></div>}<span>{categoryText[p.category]||p.category}</span></div><div className="product-info"><h3>{p.name}</h3><p>{p.description||"สินค้าดิจิทัลสำหรับสมาชิก"}</p><div className="product-bottom"><div><strong>{money(p.flash_sale_price!==null&&p.flash_sale_price!==undefined?Math.min(isReseller&&p.reseller_price>0?p.reseller_price:p.price,p.flash_sale_price):(isReseller&&p.reseller_price>0?p.reseller_price:p.price))}</strong>{p.flash_sale_price!==null&&p.flash_sale_price!==undefined&&<small className="sale-label">FLASH SALE</small>}<small>{p.stock===null?"สินค้าพร้อมส่ง":"คงเหลือ "+p.stock+" ชิ้น"}</small></div><button className="add-button" onClick={()=>addToCart(p.id)} aria-label="เพิ่มลงตะกร้า"><Plus size={19}/></button></div></div></article>)}</div>
         {products.length===0&&<Empty title="ยังไม่มีสินค้าในร้าน" sub="เมื่อแอดมินเพิ่มสินค้า รายการจะแสดงที่นี่" icon={Store}/>}
         {cartItems.length>0&&<div className="cart-bar"><input className="cart-coupon" aria-label="รหัสคูปองส่วนลด" value={couponCode} onChange={e=>setCouponCode(e.target.value)} placeholder="รหัสคูปอง (ถ้ามี)"/><div><small>{cartItems.length} รายการในตะกร้า</small><strong>{money(cartTotal)}</strong></div><button className="primary-button" disabled={loading} onClick={placeOrder}>{loading?"กำลังส่งคำสั่งซื้อ":"สั่งซื้อสินค้า"} <ArrowRight size={16}/></button></div>}
       </div>}
@@ -335,7 +336,7 @@ export default function App() {
 
       {page==="admin" && <div className="page-stack"><section className="welcome-panel"><div><span className="welcome-tag"><ShieldCheck size={14}/> ADMIN CONTROL</span><h2>จัดการร้านค้าได้ง่ายขึ้น</h2><p>คำสั่งซื้อ สมาชิก และสินค้าในระบบเดียว</p></div><div className="welcome-graphic"><LayoutDashboard size={62}/></div></section><div className="stats-grid"><StatCard label="ยอดขายวันนี้" value={money(stats.todaySales||0)} icon={TrendingUp}/><StatCard label="ออเดอร์วันนี้" value={String(stats.todayOrders||0)} icon={Receipt} tone="cream"/><StatCard label="สมาชิกทั้งหมด" value={String(stats.members||0)} icon={Users} tone="mint"/><StatCard label="รอดำเนินการ" value={String(stats.pending||0)} icon={Clock3} tone="peach"/></div><div className="quick-grid">{[{label:"จัดการออเดอร์",icon:Receipt,page:"admin-orders" as Page},{label:"เพิ่มสินค้า",icon:Plus,page:"admin-products" as Page},{label:"สมาชิกทั้งหมด",icon:Users,page:"admin-members" as Page},{label:"ฟังก์ชันทั้งหมด",icon:Boxes,page:"more" as Page}].map(x=><button key={x.label} className="quick-tile" onClick={()=>go(x.page)}><x.icon size={20}/><span>{x.label}</span><ChevronRight size={15}/></button>)}</div></div>}
 
-      {page==="admin-orders" && <div className="page-stack"><div className="filter-strip"><span>{orders.length} คำสั่งซื้อ</span><span>แยกประเภทจาก API ได้</span></div><section className="section-card"><div className="order-list">{orders.map(o=><div className="admin-order" key={o.id}><OrderRow order={o}/><div className="admin-order-actions"><select defaultValue={o.status} onChange={e=>changeOrderStatus(o.id,e.target.value)}>{Object.entries(statusText).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select><button className="outline-button small" onClick={()=>api("/api/admin/orders/"+o.id+"/deliver",{method:"POST",body:JSON.stringify({note:"ส่งมอบโดยแอดมิน"})}).then(()=>refresh()).then(()=>flash("ส่งมอบสินค้าแล้ว")).catch(e=>flash(e.message))}>ส่งมอบสินค้า</button></div></div>)}</div>{orders.length===0&&<Empty title="ยังไม่มีคำสั่งซื้อ" sub="ออเดอร์ใหม่จากลูกค้าจะแสดงที่นี่"/>}</section></div>}
+      {page==="admin-orders" && <div className="page-stack"><div className="filter-strip"><span>{orders.length} คำสั่งซื้อ</span><span>แยกประเภทสินค้าได้</span></div><section className="section-card"><div className="category-tabs order-category-tabs">{[["all","ทั้งหมด"],["app","แอพ"],["game_topup","เติมเกม"],["font","ฟอนต์"],["mixed","หลายประเภท"]].map(([key,label])=><button key={key} className={orderCategory===key?"active":""} onClick={()=>setOrderCategory(key)}>{label}</button>)}</div><div className="order-list">{orders.filter(o=>orderCategory==="all"||o.category===orderCategory).map(o=><div className="admin-order" key={o.id}><OrderRow order={o}/><div className="admin-order-actions"><select defaultValue={o.status} onChange={e=>changeOrderStatus(o.id,e.target.value)}>{Object.entries(statusText).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select><button className="outline-button small" onClick={()=>api("/api/admin/orders/"+o.id+"/deliver",{method:"POST",body:JSON.stringify({note:"ส่งมอบโดยแอดมิน"})}).then(()=>refresh()).then(()=>flash("ส่งมอบสินค้าแล้ว")).catch(e=>flash(e.message))}>ส่งมอบสินค้า</button></div></div>)}</div>{orders.filter(o=>orderCategory==="all"||o.category===orderCategory).length===0&&<Empty title="ไม่พบคำสั่งซื้อในหมวดนี้" sub="ออเดอร์ประเภทนี้จะแสดงเมื่อมีการสั่งซื้อ"/>}</section></div>}
 
       {page==="admin-products" && <div className="page-stack"><div className="section-heading"><div><h2>รายการสินค้า</h2><p>แอพพรีเมียม • เติมเกม • ฟอนต์</p></div><button className="primary-button" onClick={productDialog}><Plus size={16}/> เพิ่มสินค้า</button></div><section className="section-card"><div className="product-admin-list">{products.map(p=><div className="product-admin-row" key={p.id}><div className="mini-product"><Package size={18}/></div><div className="grow"><strong>{p.name}</strong><small>{categoryText[p.category]} · {p.delivery_type==="auto"?"อัตโนมัติ":"แอดมินดำเนินการ"}</small></div><b>{money(p.price)}</b></div>)}</div>{products.length===0&&<Empty title="ยังไม่มีสินค้า" sub="เพิ่มสินค้าใหม่เพื่อเริ่มเปิดร้าน"/>}</section></div>}
 
@@ -363,7 +364,7 @@ function FeaturePage({page,rows,label,isAdmin,onTicket,onTicketThread,onCoupon,o
   const desc:Record<string,string> = {
     coupons:"สร้างและจัดการรหัสส่วนลด รวมถึงดูจำนวนครั้งที่ใช้งาน",points:"ดูคะแนนสะสมและประวัติการได้รับหรือใช้คะแนน",vip:"กำหนดระดับ Bronze, Silver, Gold และ Platinum ตามยอดซื้อสะสม",reviews:"รีวิวสินค้าจะแสดงหลังตรวจสอบและอนุมัติ",affiliate:"ลิงก์แนะนำสินค้าและติดตามยอดผู้เข้าชม", "flash-sales":"กำหนดช่วงเวลาและราคาพิเศษของสินค้า",tickets:"ติดตามการแจ้งปัญหาและการตอบกลับจากแอดมิน",refunds:"ตรวจสอบคำขอคืนเงินและเคลมสินค้า",activity:"บันทึกการเปลี่ยนแปลงของแอดมินและรายการสำคัญ",delivery:"งานส่งมอบสินค้าอัตโนมัติและประวัติการดำเนินการ",anomalies:"ค้นหาออเดอร์ที่ค้างเกินเวลาที่กำหนด",reseller:"ดูเครดิต รายได้ และสถานะตัวแทน",tracking:"สถานะออเดอร์จะรีเฟรชอัตโนมัติในหน้าคำสั่งซื้อ", "order-types":"คำสั่งซื้อแยกตามหมวดแอพ เติมเกม และฟอนต์","my-products":"สินค้าดิจิทัลที่ได้รับแล้วและรายการดาวน์โหลด","notifications":"กล่องแจ้งเตือนคำสั่งซื้อและข่าวสาร","inventory":"ดูจำนวนสต็อก โค้ด License และสินค้าใกล้หมด","finance":"สรุปยอดขาย ธุรกรรมตัวแทน และคำขอที่รอตรวจสอบ","reseller-admin":"ตรวจสอบและอนุมัติตัวแทนจำหน่าย","support-admin":"ติดตาม Ticket และประวัติการติดต่อ","reports":"ยอดขายตามวัน ประเภทสินค้า และสินค้าขายดี","settings":"ตั้งค่าชื่อร้าน อีเมล และค่าการทำงานของระบบ","notifications-admin":"ส่งประกาศและแจ้งเตือนให้สมาชิก","reseller-wallet":"ดูเครดิตและประวัติเติมเงิน/ใช้เครดิต","reseller-sales":"ดูยอดขายและธุรกรรมที่เกี่ยวข้องกับตัวแทน","reseller-customers":"รายชื่อลูกค้าที่มาจากลิงก์แนะนำ","reseller-promos":"ดูรหัสแนะนำและลิงก์ Affiliate","reseller-withdrawals":"ยื่นคำขอถอนเครดิตและติดตามสถานะ"
   };
-  const adminOnly = ["coupons","flash-sales","activity","delivery","anomalies","inventory","finance","reseller-admin","support-admin","reports","settings","notifications-admin"].includes(page);
+  const adminOnly = ["flash-sales","activity","delivery","anomalies","inventory","finance","reseller-admin","support-admin","reports","settings","notifications-admin"].includes(page);
   const data = Array.isArray(rows)?rows:[];
   const showRows = data.length>0;
   const newAction = () => {
