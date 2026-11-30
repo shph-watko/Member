@@ -20,9 +20,7 @@
     { "name": "EMAIL" }
   ],
   "vars": {
-    "GOOGLE_CLIENT_ID": "SET_GOOGLE_CLIENT_ID",
-    "GOOGLE_REDIRECT_URI": "https://YOUR-WORKER-DOMAIN/api/auth/google/callback",
-    "EMAIL_FROM": "Member Store <noreply@YOUR-VERIFIED-DOMAIN>"
+    "GOOGLE_REDIRECT_URI": "https://member.hr-phonixcenter.workers.dev/api/auth/google/callback"
   },
   "observability": {
     "enabled": true,
