@@ -248,7 +248,12 @@ async function createOrder(req: Request, env: Env, user: User) {
     prepared.push({product,qty,unit,note:String(item.note||"").slice(0,500),saleItemId:sale?.id||null});
   }
 
-  let discount = 0;
+  const vipTier = user.role==="reseller" ? null : await env.DB.prepare(
+    "SELECT discount_percent FROM vip_tiers WHERE name=?"
+  ).bind(user.member_tier).first<{discount_percent:number}>();
+  const vipDiscount = Math.min(subtotal,Math.floor(subtotal * Math.max(0,Math.min(50,vipTier?.discount_percent||0)) / 100));
+  let discount = vipDiscount;
+  let couponDiscount = 0;
   let couponId: string | null = null;
   if (typeof data.couponCode === "string" && data.couponCode.trim()) {
     const coupon = await env.DB.prepare(
@@ -257,9 +262,11 @@ async function createOrder(req: Request, env: Env, user: User) {
     if (!coupon || subtotal < coupon.min_order_amount || (coupon.usage_limit !== null && coupon.used_count >= coupon.usage_limit)) return fail("คูปองไม่ถูกต้องหรือไม่เข้าเงื่อนไข",422);
     const used = await env.DB.prepare("SELECT COUNT(*) AS total FROM coupon_redemptions WHERE coupon_id=? AND user_id=?").bind(coupon.id,user.id).first<{total:number}>();
     if ((used?.total || 0) >= coupon.per_user_limit) return fail("คุณใช้คูปองนี้ครบสิทธิ์แล้ว",422);
-    discount = coupon.discount_type === "percent" ? Math.floor(subtotal * coupon.discount_value / 100) : coupon.discount_value;
-    if (coupon.max_discount !== null) discount = Math.min(discount,coupon.max_discount);
-    discount = Math.min(discount,subtotal);
+    const discountedSubtotal = Math.max(0,subtotal-vipDiscount);
+    couponDiscount = coupon.discount_type === "percent" ? Math.floor(discountedSubtotal * coupon.discount_value / 100) : coupon.discount_value;
+    if (coupon.max_discount !== null) couponDiscount = Math.min(couponDiscount,coupon.max_discount);
+    couponDiscount = Math.min(couponDiscount,discountedSubtotal);
+    discount += couponDiscount;
     couponId = coupon.id;
   }
 
@@ -351,7 +358,7 @@ async function createOrder(req: Request, env: Env, user: User) {
       .bind(id(),orderId,item.product.id,item.product.name,item.product.category,item.qty,item.unit,item.unit*item.qty,item.note));
   }
   if (couponId) {
-    statements.push(env.DB.prepare("INSERT INTO coupon_redemptions(id,coupon_id,user_id,order_id,discount_amount) VALUES(?,?,?,?,?)").bind(id(),couponId,user.id,orderId,discount));
+    statements.push(env.DB.prepare("INSERT INTO coupon_redemptions(id,coupon_id,user_id,order_id,discount_amount) VALUES(?,?,?,?,?)").bind(id(),couponId,user.id,orderId,couponDiscount));
     statements.push(env.DB.prepare("UPDATE coupons SET used_count=used_count+1 WHERE id=?").bind(couponId));
   }
 
@@ -378,19 +385,19 @@ async function awardOrderBenefits(env: Env, userId: string, orderId: string, tot
   const alreadyAwarded = await env.DB.prepare(
     "SELECT id FROM points_ledger WHERE reference_type='order' AND reference_id=? AND type='purchase' LIMIT 1"
   ).bind(orderId).first<{id:string}>();
-  const earned = Math.floor(totalAmount / 10000);
+  const spend = await env.DB.prepare(
+    "SELECT COALESCE(SUM(total_amount),0) AS total FROM orders WHERE user_id=? AND payment_status='paid'"
+  ).bind(userId).first<{total:number}>();
+  const tier = await env.DB.prepare(
+    "SELECT name,points_multiplier FROM vip_tiers WHERE min_spend<=? ORDER BY min_spend DESC LIMIT 1"
+  ).bind(spend?.total||0).first<{name:string;points_multiplier:number}>();
+  const earned = Math.floor(totalAmount / 10000 * Math.max(1,tier?.points_multiplier||1));
   if (!alreadyAwarded && earned > 0) {
     await env.DB.batch([
       env.DB.prepare("UPDATE users SET points_balance=points_balance+?,updated_at=datetime('now') WHERE id=?").bind(earned,userId),
       env.DB.prepare("INSERT INTO points_ledger(id,user_id,points,type,reference_type,reference_id,note) VALUES(?,?,?,'purchase','order',?,'คะแนนจากคำสั่งซื้อ')").bind(id(),userId,earned,orderId)
     ]);
   }
-  const spend = await env.DB.prepare(
-    "SELECT COALESCE(SUM(total_amount),0) AS total FROM orders WHERE user_id=? AND payment_status='paid'"
-  ).bind(userId).first<{total:number}>();
-  const tier = await env.DB.prepare(
-    "SELECT name FROM vip_tiers WHERE min_spend<=? ORDER BY min_spend DESC LIMIT 1"
-  ).bind(spend?.total||0).first<{name:string}>();
   if (tier) await env.DB.prepare("UPDATE users SET member_tier=?,updated_at=datetime('now') WHERE id=?").bind(tier.name,userId).run();
 }
 
@@ -574,10 +581,13 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
     if (query) { sql += " AND (name LIKE ? OR description LIKE ?)"; params.push("%"+query+"%","%"+query+"%"); }
     sql += " ORDER BY sort_order ASC,created_at DESC LIMIT 100";
     const result = await env.DB.prepare(sql).bind(...params).all();
+    const memberTier = user && user.role!=="reseller"
+      ? await env.DB.prepare("SELECT discount_percent FROM vip_tiers WHERE name=?").bind(user.member_tier).first<{discount_percent:number}>()
+      : null;
     if (!admin) {
       const publicProducts = (result.results||[]).map((row:Record<string,unknown>) => {
         const { download_url, ...safe } = row;
-        return safe;
+        return {...safe,vip_discount_percent:memberTier?.discount_percent||0};
       });
       return json({ok:true,products:publicProducts});
     }
