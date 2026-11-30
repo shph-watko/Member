@@ -9,8 +9,8 @@
     "preview": "npm run build && vite preview",
     "deploy": "npm run build && wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "db:apply:local": "wrangler d1 migrations apply MEMBER_DB --local",
-    "db:apply:remote": "wrangler d1 migrations apply MEMBER_DB --remote"
+    "db:apply:local": "wrangler d1 migrations apply DB --local",
+    "db:apply:remote": "wrangler d1 migrations apply DB --remote"
   },
   "dependencies": {
     "jose": "^6.1.0",
