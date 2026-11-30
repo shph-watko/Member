@@ -436,9 +436,8 @@ async function processAutomaticDelivery(env: Env, orderId: string, actor: User |
 }
 
 async function scanAbnormalOrders(env: Env) {
-  const threshold = Math.max(5,Math.min(240,Number(await env.DB.prepare(
-    "SELECT value FROM app_settings WHERE key='order_alert_minutes'"
-  ).first<{value:string}>()).value||30));
+  const setting = await env.DB.prepare("SELECT value FROM app_settings WHERE key='order_alert_minutes'").first<{value:string}>();
+  const threshold = Math.max(5,Math.min(240,Number(setting?.value||30)));
   const stale = await env.DB.prepare(
     "SELECT o.id,o.order_number,o.status,o.total_amount,u.name AS customer_name,u.email " +
     "FROM orders o JOIN users u ON u.id=o.user_id " +
