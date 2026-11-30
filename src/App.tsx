@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import {
   Activity, ArrowDownLeft, ArrowRight, ArrowUpRight, BadgeCheck, Bell, BookOpen, Box, Boxes,
-  CalendarClock, Check, CheckCircle2, ChevronRight, CircleAlert, Clock3, CreditCard, Download,
+  CalendarClock, Check, CheckCircle2, ChevronRight, CircleAlert, Clock3, Copy, CreditCard, Download,
   FileText, Gift, Globe, Headphones, Home, LayoutDashboard, LifeBuoy, LogOut, MailCheck,
   Menu, Package, Percent, Plus, RefreshCw, Receipt, Search, Settings, ShieldCheck, ShoppingBag,
   ShoppingCart, Sparkles, Star, Store, Ticket, TrendingUp, Trophy, UserRound, Users, Wallet,
