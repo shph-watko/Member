@@ -22,7 +22,7 @@
   "vars": {
     "GOOGLE_CLIENT_ID": "SET_GOOGLE_CLIENT_ID",
     "GOOGLE_REDIRECT_URI": "https://YOUR-WORKER-DOMAIN/api/auth/google/callback",
-    "ADMIN_EMAILS": ""
+    "EMAIL_FROM": "Member Store <noreply@YOUR-VERIFIED-DOMAIN>"
   },
   "observability": {
     "enabled": true,

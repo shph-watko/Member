@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { FormEvent } from "react";
 import {
   Activity, ArrowDownLeft, ArrowRight, ArrowUpRight, BadgeCheck, Bell, BookOpen, Box, Boxes,
   CalendarClock, Check, CheckCircle2, ChevronRight, CircleAlert, Clock3, CreditCard, Download,
@@ -42,7 +43,7 @@ function Modal({dialog,onClose}:{dialog:DialogState;onClose:()=>void}) {
   const [values,setValues] = useState<Record<string,string>>({});
   const [busy,setBusy] = useState(false);
   if (!dialog) return null;
-  const submit = async (event:React.FormEvent) => {
+  const submit = async (event:FormEvent) => {
     event.preventDefault(); setBusy(true);
     try { await dialog.onSubmit?.(values); onClose(); }
     finally { setBusy(false); }
