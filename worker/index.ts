@@ -494,7 +494,8 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
   }
   if (path === "/api/reviews" && method === "GET") {
     const productId = url.searchParams.get("productId");
-    const rows = await env.DB.prepare("SELECT r.*,u.name AS member_name FROM reviews r JOIN users u ON u.id=r.user_id WHERE r.status='published' " + (productId?"AND r.product_id=? ":"") + "ORDER BY r.created_at DESC LIMIT 100").bind(...(productId?[productId]:[])).all();
+    const reviewSql = "SELECT r.*,u.name AS member_name FROM reviews r JOIN users u ON u.id=r.user_id " + (admin?"WHERE 1=1 ":"WHERE r.status='published' ") + (productId?"AND r.product_id=? ":"") + "ORDER BY r.created_at DESC LIMIT 100";
+    const rows = await env.DB.prepare(reviewSql).bind(...(productId?[productId]:[])).all();
     return json({ok:true,reviews:rows.results||[]});
   }
   if (path === "/api/reviews" && method === "POST") {
@@ -505,6 +506,15 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
     if (!eligible) return fail("รีวิวได้เมื่อซื้อสินค้านี้แล้วเท่านั้น",403);
     await env.DB.prepare("INSERT INTO reviews(id,user_id,product_id,order_id,rating,title,body,status) VALUES(?,?,?,?,?,?,?,'pending')").bind(id(),user.id,String(d.productId),eligible.order_id,rating,String(d.title||"").slice(0,100),String(d.body||"").slice(0,1000)).run();
     return json({ok:true,status:"pending"},201);
+  }
+  const reviewDecision = path.match(/^\/api\/admin\/reviews\/([^/]+)$/);
+  if (reviewDecision && method === "PATCH") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const d = await bodyJson(req);
+    const status = ["published","hidden"].includes(String(d.status)) ? String(d.status) : "pending";
+    await env.DB.prepare("UPDATE reviews SET status=? WHERE id=?").bind(status,reviewDecision[1]).run();
+    await logActivity(env,user,"moderate_review","review",reviewDecision[1],"ตั้งสถานะรีวิวเป็น "+status);
+    return json({ok:true,status});
   }
   if (path === "/api/affiliate" && method === "GET") {
     if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
