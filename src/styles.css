@@ -32,3 +32,7 @@
 .tracking-delivery summary{cursor:pointer;color:#5f8fb5;font-weight:700}
 .tracking-delivery pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f8f9;padding:12px;border-radius:10px;font-size:10px;color:#496075;max-height:200px;overflow:auto}
 @media(max-width:520px){.tracking-modal{padding:22px 18px;border-radius:20px}.tracking-summary{grid-template-columns:1fr}.tracking-total{text-align:left}.tracking-summary .status-pill{grid-column:auto}}
+
+.sale-label{display:inline-flex!important;width:max-content;align-items:center;margin-top:4px!important;padding:3px 6px;border-radius:6px;background:#fff1e8;color:#c77a56!important;font-size:8px!important;font-weight:800;letter-spacing:.5px}
+.order-category-tabs{margin:0 0 15px;overflow-x:auto;flex-wrap:nowrap;padding-bottom:5px}
+.order-category-tabs button{white-space:nowrap;flex:none}
