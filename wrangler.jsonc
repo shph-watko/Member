@@ -22,6 +22,9 @@
   "vars": {
     "GOOGLE_REDIRECT_URI": "https://member.hr-phonixcenter.workers.dev/api/auth/google/callback"
   },
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "invocation_logs": true },
