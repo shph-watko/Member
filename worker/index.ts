@@ -385,19 +385,29 @@ async function processAutomaticDelivery(env: Env, orderId: string, actor: User |
         if (link.protocol === "https:") payload = {itemId:item.id,productName:item.product_name,type:"download",value:item.download_url};
       } catch { /* invalid link */ }
     } else {
-      const licenseValues: string[] = [];
-      for (let index=0; index<Math.max(1,item.quantity); index++) {
-        const license = await env.DB.prepare(
-          "SELECT id,secret_value FROM product_licenses WHERE product_id=? AND status='available' ORDER BY created_at ASC LIMIT 1"
-        ).bind(item.product_id).first<{id:string;secret_value:string}>();
-        if (!license) break;
-        const assigned = await env.DB.prepare(
-          "UPDATE product_licenses SET status='delivered',order_id=?,delivered_at=datetime('now') WHERE id=? AND status='available'"
-        ).bind(orderId,license.id).run();
-        if ((assigned.meta?.changes||0) === 1) licenseValues.push(license.secret_value);
-      }
-      if (licenseValues.length === Math.max(1,item.quantity)) {
-        payload = {itemId:item.id,productName:item.product_name,type:"license",values:JSON.stringify(licenseValues)};
+      const licenseResult = await env.DB.prepare(
+        "SELECT id,secret_value FROM product_licenses WHERE product_id=? AND status='available' ORDER BY created_at ASC LIMIT ?"
+      ).bind(item.product_id,Math.max(1,item.quantity)).all<{id:string;secret_value:string}>();
+      const selected = licenseResult.results||[];
+      if (selected.length === Math.max(1,item.quantity)) {
+        const assignedIds: string[] = [];
+        const licenseValues: string[] = [];
+        for (const license of selected) {
+          const assigned = await env.DB.prepare(
+            "UPDATE product_licenses SET status='delivered',order_id=?,delivered_at=datetime('now') WHERE id=? AND status='available'"
+          ).bind(orderId,license.id).run();
+          if ((assigned.meta?.changes||0) === 1) {
+            assignedIds.push(license.id);
+            licenseValues.push(license.secret_value);
+          }
+        }
+        if (assignedIds.length === Math.max(1,item.quantity)) {
+          payload = {itemId:item.id,productName:item.product_name,type:"license",values:JSON.stringify(licenseValues)};
+        } else if (assignedIds.length) {
+          await env.DB.prepare(
+            "UPDATE product_licenses SET status='available',order_id=NULL,delivered_at=NULL WHERE id IN ("+assignedIds.map(()=>"?").join(",")+") AND order_id=?"
+          ).bind(...assignedIds,orderId).run();
+        }
       }
     }
 
