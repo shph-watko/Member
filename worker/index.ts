@@ -465,7 +465,9 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
   if (path === "/api/products" && method === "GET") {
     const category = url.searchParams.get("category");
     const query = url.searchParams.get("q");
-    let sql = "SELECT id,sku,name,slug,description,category,image_url,price,reseller_price,stock,delivery_type,download_url,license_type,metadata_json FROM products WHERE is_active=1";
+    let sql = "SELECT p.id,p.sku,p.name,p.slug,p.description,p.category,p.image_url,p.price,p.reseller_price,p.stock,p.delivery_type,p.download_url,p.license_type,p.metadata_json," +
+      "(SELECT MIN(fsi.sale_price) FROM flash_sale_items fsi JOIN flash_sales fs ON fs.id=fsi.flash_sale_id WHERE fsi.product_id=p.id AND fs.status IN ('scheduled','active') AND fs.starts_at<=datetime('now') AND fs.ends_at>=datetime('now') AND (fsi.quota IS NULL OR fsi.sold_count<fsi.quota)) AS flash_sale_price " +
+      "FROM products p WHERE p.is_active=1";
     const params: Array<string | number | boolean | null> = [];
     if (category && ["app","game_topup","font"].includes(category)) { sql += " AND category=?"; params.push(category); }
     if (query) { sql += " AND (name LIKE ? OR description LIKE ?)"; params.push("%"+query+"%","%"+query+"%"); }
@@ -690,6 +692,13 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
       env.DB.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(total_amount),0) AS total FROM orders WHERE reseller_id=?").bind(user.id).first()
     ]);
     return json({ok:true,profile:profile||null,wallet:wallet||{balance:0},sales:sales||{count:0,total:0}});
+  }
+  if (path === "/api/coupons" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const rows = admin
+      ? await env.DB.prepare("SELECT * FROM coupons ORDER BY created_at DESC LIMIT 100").all()
+      : await env.DB.prepare("SELECT id,code,title,discount_type,discount_value,min_order_amount,max_discount,ends_at FROM coupons WHERE is_active=1 AND (starts_at IS NULL OR starts_at<=datetime('now')) AND (ends_at IS NULL OR ends_at>=datetime('now')) AND (usage_limit IS NULL OR used_count<usage_limit) ORDER BY created_at DESC LIMIT 100").all();
+    return json({ok:true,coupons:rows.results||[]});
   }
   if (path === "/api/coupons/validate" && method === "POST") {
     if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
