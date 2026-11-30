@@ -275,11 +275,17 @@ async function createOrder(req: Request, env: Env, user: User) {
     "SELECT id,user_id FROM affiliate_profiles WHERE referral_code=? AND status='active'"
   ).bind(affiliateCode).first<{id:string;user_id:string}>() : null;
   const validAffiliate = affiliate && affiliate.user_id!==user.id ? affiliate : null;
+  const requestedPoints = Math.max(0,Math.floor(Number(data.pointsToUse)||0));
+  if (requestedPoints > user.points_balance) return fail("คะแนนสะสมไม่เพียงพอ",409);
+  const pointsUsed = Math.min(requestedPoints,Math.floor(Math.max(0,subtotal-discount)/10));
+  const pointsDiscount = pointsUsed * 10;
+  discount += pointsDiscount;
 
   const reservedStocks: Array<{productId:string;quantity:number}> = [];
   const reservedSales: Array<{saleItemId:string;quantity:number}> = [];
   const payWithWallet = user.role==="reseller" && data.paymentMethod==="reseller_wallet";
   let walletReserved = false;
+  let pointsReserved = 0;
   const rollbackReservations = async () => {
     for (const row of reservedSales) {
       await env.DB.prepare("UPDATE flash_sale_items SET sold_count=MAX(0,sold_count-?) WHERE id=?")
@@ -293,6 +299,11 @@ async function createOrder(req: Request, env: Env, user: User) {
       await env.DB.prepare("UPDATE reseller_wallets SET balance=balance+?,updated_at=datetime('now') WHERE user_id=?")
         .bind(Math.max(0,Math.floor((subtotal-discount))),user.id).run();
       walletReserved = false;
+    }
+    if (pointsReserved>0) {
+      await env.DB.prepare("UPDATE users SET points_balance=points_balance+?,updated_at=datetime('now') WHERE id=?")
+        .bind(pointsReserved,user.id).run();
+      pointsReserved = 0;
     }
   };
 
@@ -332,6 +343,16 @@ async function createOrder(req: Request, env: Env, user: User) {
     }
     walletReserved = true;
   }
+  if (pointsUsed>0) {
+    const redemption = await env.DB.prepare(
+      "UPDATE users SET points_balance=points_balance-?,updated_at=datetime('now') WHERE id=? AND points_balance>=?"
+    ).bind(pointsUsed,user.id,pointsUsed).run();
+    if ((redemption.meta?.changes||0)!==1) {
+      await rollbackReservations();
+      return fail("คะแนนสะสมถูกใช้ไปแล้ว กรุณารีเฟรชข้อมูล",409);
+    }
+    pointsReserved = pointsUsed;
+  }
   const orderStatus = payWithWallet ? "paid" : "pending_payment";
   const paymentStatus = payWithWallet ? "paid" : "unpaid";
   const paymentMethod = payWithWallet ? "reseller_wallet" : "manual_transfer";
@@ -347,6 +368,11 @@ async function createOrder(req: Request, env: Env, user: User) {
     statements.push(env.DB.prepare(
       "INSERT INTO wallet_transactions(id,user_id,amount,type,status,reference_type,reference_id,note) VALUES(?,?,?,'purchase','completed','order',?,'ชำระคำสั่งซื้อด้วยเครดิตตัวแทน')"
     ).bind(id(),user.id,-total,orderId));
+  }
+  if (pointsUsed>0) {
+    statements.push(env.DB.prepare(
+      "INSERT INTO points_ledger(id,user_id,points,type,reference_type,reference_id,note) VALUES(?,?,?,'redeem','order',?,'ใช้คะแนนเป็นส่วนลด 100 คะแนน = 10 บาท')"
+    ).bind(id(),user.id,-pointsUsed,orderId));
   }
   if (validAffiliate) {
     statements.push(env.DB.prepare(
