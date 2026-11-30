@@ -135,8 +135,13 @@ async function googleDiagnostic(env: Env) {
     const location = response.headers.get("location");
     const target = location ? new URL(location,url) : null;
     const html = await response.text();
-    const title = html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i)?.[1]?.replace(/<[^>]*>/g," ").replace(/\\s+/g," ").trim().slice(0,120) || null;
-    const visibleError = html.replace(/<script[\\s\\S]*?<\\/script>/gi," ").replace(/<style[\\s\\S]*?<\\/style>/gi," ").replace(/<[^>]+>/g," ").replace(/\\s+/g," ").match(/(redirect_uri_mismatch|invalid_client|invalid_request|unauthorized_client|access_denied|Error 400[^.]{0,100})/i)?.[1] || null;
+    const lowerHtml = html.toLowerCase();
+    const titleStart = lowerHtml.indexOf("<title");
+    const titleOpenEnd = titleStart >= 0 ? html.indexOf(">",titleStart) : -1;
+    const titleClose = titleOpenEnd >= 0 ? lowerHtml.indexOf("</title>",titleOpenEnd) : -1;
+    const title = titleClose > titleOpenEnd ? html.slice(titleOpenEnd+1,titleClose).replace(/<[^>]*>/g," ").trim().slice(0,120) : null;
+    const errorTokens = ["redirect_uri_mismatch","invalid_client","invalid_request","unauthorized_client","access_denied","error 400"];
+    const visibleError = errorTokens.find(token=>lowerHtml.includes(token)) || null;
     const authError = target?.searchParams.get("authError") || null;
     return json({
       ok:response.status>=200 && response.status<400 && !visibleError && !authError,
