@@ -170,6 +170,7 @@ export default function App() {
   const [loading,setLoading] = useState(false);
   const [cart,setCart] = useState<Record<string,number>>({});
   const [couponCode,setCouponCode] = useState("");
+  const [pointsToUse,setPointsToUse] = useState("0");
   const [paymentMethod,setPaymentMethod] = useState("manual_transfer");
   const [featureRows,setFeatureRows] = useState<any[]>([]);
   const [featureLabel,setFeatureLabel] = useState("");
@@ -249,13 +250,14 @@ export default function App() {
   const go = (next:Page) => { setPage(next); setFeatureRows([]); };
   const addToCart = (productId:string) => setCart(v=>({...v,[productId]:Math.min(20,(v[productId]||0)+1)}));
   const cartItems = useMemo(()=>products.filter(p=>(cart[p.id]||0)>0),[products,cart]);
-  const cartTotal = cartItems.reduce((sum,p)=>{const base=isReseller&&p.reseller_price>0?p.reseller_price:p.price;const salePrice=p.flash_sale_price!==null&&p.flash_sale_price!==undefined?Math.min(base,p.flash_sale_price):base;const price=!isReseller&&p.vip_discount_percent?Math.floor(salePrice*(100-p.vip_discount_percent)/100):salePrice;return sum+price*(cart[p.id]||0);},0);
+  const cartSubtotal = cartItems.reduce((sum,p)=>{const base=isReseller&&p.reseller_price>0?p.reseller_price:p.price;const salePrice=p.flash_sale_price!==null&&p.flash_sale_price!==undefined?Math.min(base,p.flash_sale_price):base;const price=!isReseller&&p.vip_discount_percent?Math.floor(salePrice*(100-p.vip_discount_percent)/100):salePrice;return sum+price*(cart[p.id]||0);},0);
+  const cartTotal = Math.max(0,cartSubtotal-Math.min(Math.max(0,Number(pointsToUse)||0)*10,cartSubtotal));
   const placeOrder = async () => {
     if (!cartItems.length) return;
     setLoading(true);
     try {
-      const result = await api("/api/orders",{method:"POST",body:JSON.stringify({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),couponCode:couponCode.trim()||undefined,paymentMethod})});
-      setCart({}); setCouponCode(""); await refresh(); setPage("orders"); flash("สร้างคำสั่งซื้อ "+result.orderNumber+" แล้ว");
+      const result = await api("/api/orders",{method:"POST",body:JSON.stringify({items:cartItems.map(p=>({productId:p.id,quantity:cart[p.id]})),couponCode:couponCode.trim()||undefined,paymentMethod,pointsToUse:Math.max(0,Number(pointsToUse)||0)})});
+      setCart({}); setCouponCode(""); setPointsToUse("0"); await refresh(); setPage("orders"); flash("สร้างคำสั่งซื้อ "+result.orderNumber+" แล้ว");
     } catch(e) { flash(e instanceof Error?e.message:"สร้างคำสั่งซื้อไม่สำเร็จ"); }
     finally {setLoading(false);}
   };
@@ -319,7 +321,7 @@ export default function App() {
         <section className="shop-toolbar"><div className="search-box"><Search size={18}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="ค้นหาสินค้า แอพ เกม หรือฟอนต์"/></div><div className="category-tabs">{[["all","ทั้งหมด"],["app","แอพพรีเมียม"],["game_topup","เติมเกม"],["font","ฟอนต์"]].map(([key,label])=><button key={key} className={category===key?"active":""} onClick={()=>setCategory(key)}>{label}</button>)}</div></section>
         <div className="product-grid">{products.filter(p=>(category==="all"||p.category===category)&&(!search||p.name.toLowerCase().includes(search.toLowerCase()))).map(p=><article className="product-card" key={p.id}><div className="product-cover">{p.image_url?<img src={p.image_url} alt={p.name}/>:<div className={"product-placeholder "+p.category}><Package size={30}/></div>}<span>{categoryText[p.category]||p.category}</span></div><div className="product-info"><h3>{p.name}</h3><p>{p.description||"สินค้าดิจิทัลสำหรับสมาชิก"}</p><div className="product-bottom"><div><strong>{money(!isReseller&&p.vip_discount_percent?Math.floor((p.flash_sale_price!==null&&p.flash_sale_price!==undefined?Math.min(p.price,p.flash_sale_price):p.price)*(100-p.vip_discount_percent)/100):(p.flash_sale_price!==null&&p.flash_sale_price!==undefined?Math.min(isReseller&&p.reseller_price>0?p.reseller_price:p.price,p.flash_sale_price):(isReseller&&p.reseller_price>0?p.reseller_price:p.price)))}</strong>{p.flash_sale_price!==null&&p.flash_sale_price!==undefined&&<small className="sale-label">FLASH SALE</small>}<small>{p.stock===null?"สินค้าพร้อมส่ง":"คงเหลือ "+p.stock+" ชิ้น"}</small></div><button className="add-button" onClick={()=>addToCart(p.id)} aria-label="เพิ่มลงตะกร้า"><Plus size={19}/></button></div></div></article>)}</div>
         {products.length===0&&<Empty title="ยังไม่มีสินค้าในร้าน" sub="เมื่อแอดมินเพิ่มสินค้า รายการจะแสดงที่นี่" icon={Store}/>}
-        {cartItems.length>0&&<div className="cart-bar"><input className="cart-coupon" aria-label="รหัสคูปองส่วนลด" value={couponCode} onChange={e=>setCouponCode(e.target.value)} placeholder="รหัสคูปอง (ถ้ามี)"/>{isReseller&&<select className="payment-select" value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)} aria-label="วิธีชำระเงิน"><option value="manual_transfer">โอนเงิน / ชำระปกติ</option><option value="reseller_wallet">เครดิตตัวแทน</option></select>}<div><small>{cartItems.length} รายการในตะกร้า</small><strong>{money(cartTotal)}</strong></div><button className="primary-button" disabled={loading} onClick={placeOrder}>{loading?"กำลังส่งคำสั่งซื้อ":"สั่งซื้อสินค้า"} <ArrowRight size={16}/></button></div>}
+        {cartItems.length>0&&<div className="cart-bar"><input className="cart-coupon" aria-label="รหัสคูปองส่วนลด" value={couponCode} onChange={e=>setCouponCode(e.target.value)} placeholder="รหัสคูปอง (ถ้ามี)"/>{(user.points_balance||0)>0&&<input className="cart-points" type="number" min="0" max={user.points_balance} step="100" aria-label="ใช้คะแนนสะสม" value={pointsToUse} onChange={e=>setPointsToUse(e.target.value)} placeholder={"ใช้คะแนน (มี "+user.points_balance+")"}/ >}{isReseller&&<select className="payment-select" value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)} aria-label="วิธีชำระเงิน"><option value="manual_transfer">โอนเงิน / ชำระปกติ</option><option value="reseller_wallet">เครดิตตัวแทน</option></select>}<div><small>{cartItems.length} รายการ · คะแนน 100 = 10 บาท</small><strong>{money(cartTotal)}</strong></div><button className="primary-button" disabled={loading} onClick={placeOrder}>{loading?"กำลังส่งคำสั่งซื้อ":"สั่งซื้อสินค้า"} <ArrowRight size={16}/></button></div>}
       </div>}
 
       {page==="orders" && <div className="page-stack"><div className="filter-strip"><span><RefreshCw size={14}/> อัปเดตสถานะอัตโนมัติทุก 8 วินาที</span><span>{orders.length} รายการ</span></div><section className="section-card"><div className="order-list">{orders.map(o=><OrderRow key={o.id} order={o} onTrack={()=>setTrackingOrder(o.id)}/>)}</div>{orders.length===0&&<Empty title="ไม่พบคำสั่งซื้อ" sub="เมื่อคุณสั่งซื้อสินค้า รายการจะแสดงตรงนี้" icon={Receipt}/>}</section></div>}
