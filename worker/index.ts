@@ -518,6 +518,18 @@ async function processAutomaticDelivery(env: Env, orderId: string, actor: User |
     await env.DB.prepare(
       "INSERT INTO delivery_jobs(id,order_id,mode,status,result_json,attempts,last_error) VALUES(?,?,'auto','failed',?,1,'ขาดสต็อก License หรือ URL ส่งมอบไม่ถูกต้อง')"
     ).bind(id(),orderId,JSON.stringify(payloads)).run();
+    const flagged = await env.DB.prepare(
+      "UPDATE orders SET risk_flag='auto_delivery_failed' WHERE id=? AND risk_flag IS NULL"
+    ).bind(orderId).run();
+    if ((flagged.meta?.changes||0)===1) {
+      const title = "Auto Delivery ต้องตรวจสอบ";
+      const message = order.order_number + " ไม่สามารถส่งมอบสินค้าอัตโนมัติได้ เนื่องจาก License ไม่เพียงพอหรือ URL ดาวน์โหลดไม่ถูกต้อง";
+      await notify(env,null,title,message,"warning","/delivery");
+      for (const adminEmail of (env.ADMIN_EMAILS||"").split(",").map(v=>v.trim()).filter(Boolean)) {
+        await sendEmail(env,null,adminEmail,title,message,"auto-delivery-failed");
+      }
+      await logActivity(env,actor,"auto_delivery_failed","order",orderId,message);
+    }
     return {hasAuto:true,ready:false,blocked:true};
   }
   if (!allAreAuto) {
