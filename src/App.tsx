@@ -140,6 +140,8 @@ export default function App() {
       reseller:{label:"ระบบตัวแทน",endpoint:"/api/reseller/summary",key:"sales"},
       "my-products":{label:"สินค้าของฉัน",endpoint:"/api/my-products",key:"items"},
       notifications:{label:"การแจ้งเตือน",endpoint:"/api/notifications",key:"notifications"},
+      tracking:{label:"ติดตามสถานะออเดอร์",endpoint:"/api/orders",key:"orders"},
+      "order-types":{label:"แยกออเดอร์ตามประเภท",endpoint:"/api/order-types",key:"categories"},
       inventory:{label:"จัดการสต็อก",endpoint:"/api/admin/inventory",key:"inventory"},
       finance:{label:"การเงินและธุรกรรม",endpoint:"/api/admin/finance",key:"transactions"},
       "reseller-admin":{label:"จัดการตัวแทน",endpoint:"/api/admin/resellers",key:"resellers"},

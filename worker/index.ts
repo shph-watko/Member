@@ -312,6 +312,14 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
       : await env.DB.prepare(memberSql).bind(...[user.id,...(validCategory?[validCategory]:[])]).all();
     return json({ok:true,orders:result.results||[]});
   }
+  if (path === "/api/order-types" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const sql = admin
+      ? "SELECT category,COUNT(*) AS orders,COALESCE(SUM(total_amount),0) AS total_amount FROM orders GROUP BY category ORDER BY orders DESC"
+      : "SELECT category,COUNT(*) AS orders,COALESCE(SUM(total_amount),0) AS total_amount FROM orders WHERE user_id=? GROUP BY category ORDER BY orders DESC";
+    const result = admin ? await env.DB.prepare(sql).all() : await env.DB.prepare(sql).bind(user.id).all();
+    return json({ok:true,categories:result.results||[]});
+  }
   if (path === "/api/orders" && method === "POST") return user ? createOrder(req,env,user) : fail("กรุณาเข้าสู่ระบบ",401);
   const statusMatch = path.match(/^\/api\/admin\/orders\/([^/]+)\/status$/);
   if (statusMatch && method === "PATCH") {
@@ -390,7 +398,7 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
   }
   if (path === "/api/notifications" && method === "GET") {
     if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
-    const rows = await env.DB.prepare("SELECT * FROM notifications WHERE user_id=? OR (user_id IS NULL AND ?=1) ORDER BY created_at DESC LIMIT 50").bind(user.id,admin?1:0).all();
+    const rows = await env.DB.prepare("SELECT * FROM notifications WHERE user_id=? OR (user_id IS NULL AND (target_role IS NULL OR target_role=?) AND ?=1) ORDER BY created_at DESC LIMIT 50").bind(user.id,user.role,admin?1:0).all();
     return json({ok:true,notifications:rows.results||[]});
   }
   const notifRead = path.match(/^\/api\/notifications\/([^/]+)\/read$/);
