@@ -435,6 +435,35 @@ async function processAutomaticDelivery(env: Env, orderId: string, actor: User |
   return {hasAuto:true,ready:true,blocked:false};
 }
 
+async function scanAbnormalOrders(env: Env) {
+  const threshold = Math.max(5,Math.min(240,Number(await env.DB.prepare(
+    "SELECT value FROM app_settings WHERE key='order_alert_minutes'"
+  ).first<{value:string}>()).value||30));
+  const stale = await env.DB.prepare(
+    "SELECT o.id,o.order_number,o.status,o.total_amount,u.name AS customer_name,u.email " +
+    "FROM orders o JOIN users u ON u.id=o.user_id " +
+    "WHERE o.status IN ('pending_payment','payment_review','processing') AND o.risk_flag IS NULL " +
+    "AND o.created_at<datetime('now',?) ORDER BY o.created_at ASC LIMIT 100"
+  ).bind("-"+threshold+" minutes").all<{id:string;order_number:string;status:string;total_amount:number;customer_name:string;email:string}>();
+
+  for (const order of stale.results||[]) {
+    const flag = "stale_"+order.status;
+    const changed = await env.DB.prepare(
+      "UPDATE orders SET risk_flag=?,updated_at=datetime('now') WHERE id=? AND risk_flag IS NULL"
+    ).bind(flag,order.id).run();
+    if ((changed.meta?.changes||0)!==1) continue;
+    const title = "ตรวจพบคำสั่งซื้อค้างเกินกำหนด";
+    const message = order.order_number+" • "+order.customer_name+" • สถานะ "+order.status+" • ค้างเกิน "+threshold+" นาที";
+    await env.DB.prepare(
+      "INSERT INTO notifications(id,user_id,target_role,title,body,type,link) VALUES(?,NULL,NULL,?,?,'warning','/more')"
+    ).bind(id(),title,message).run();
+    for (const adminEmail of (env.ADMIN_EMAILS||"").split(",").map(v=>v.trim()).filter(Boolean)) {
+      await sendEmail(env,null,adminEmail,title,message,"abnormal-order");
+    }
+    await logActivity(env,null,"flag_abnormal_order","order",order.id,message);
+  }
+}
+
 async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
@@ -1067,5 +1096,8 @@ export default {
       }
     }
     return env.ASSETS.fetch(request);
+  },
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(scanAbnormalOrders(env));
   }
 };
