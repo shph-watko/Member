@@ -263,6 +263,12 @@ async function createOrder(req: Request, env: Env, user: User) {
     couponId = coupon.id;
   }
 
+  const affiliateCode = cookie(req,"member_affiliate");
+  const affiliate = affiliateCode ? await env.DB.prepare(
+    "SELECT id,user_id FROM affiliate_profiles WHERE referral_code=? AND status='active'"
+  ).bind(affiliateCode).first<{id:string;user_id:string}>() : null;
+  const validAffiliate = affiliate && affiliate.user_id!==user.id ? affiliate : null;
+
   const reservedStocks: Array<{productId:string;quantity:number}> = [];
   const reservedSales: Array<{saleItemId:string;quantity:number}> = [];
   const rollbackReservations = async () => {
@@ -308,6 +314,11 @@ async function createOrder(req: Request, env: Env, user: User) {
     env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,from_status,to_status,note) VALUES(?,?,?,NULL,'pending_payment','สร้างคำสั่งซื้อ')").bind(id(),orderId,user.id),
     env.DB.prepare("INSERT INTO payments(id,order_id,amount,method,status) VALUES(?,?,?,'manual_transfer','pending')").bind(id(),orderId,total)
   ];
+  if (validAffiliate) {
+    statements.push(env.DB.prepare(
+      "UPDATE affiliate_visits SET converted_order_id=? WHERE id=(SELECT id FROM affiliate_visits WHERE affiliate_id=? AND converted_order_id IS NULL ORDER BY created_at DESC LIMIT 1)"
+    ).bind(orderId,validAffiliate.id));
+  }
   for (const item of prepared) {
     statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,product_category,quantity,unit_price,total_price,item_note) VALUES(?,?,?,?,?,?,?,?,?)")
       .bind(id(),orderId,item.product.id,item.product.name,item.product.category,item.qty,item.unit,item.unit*item.qty,item.note));
@@ -349,6 +360,26 @@ async function awardOrderBenefits(env: Env, userId: string, orderId: string, tot
     "SELECT name FROM vip_tiers WHERE min_spend<=? ORDER BY min_spend DESC LIMIT 1"
   ).bind(spend?.total||0).first<{name:string}>();
   if (tier) await env.DB.prepare("UPDATE users SET member_tier=?,updated_at=datetime('now') WHERE id=?").bind(tier.name,userId).run();
+}
+
+async function awardAffiliateCommission(env: Env, userId: string, orderId: string, totalAmount: number) {
+  const existing = await env.DB.prepare(
+    "SELECT id FROM affiliate_commissions WHERE order_id=? LIMIT 1"
+  ).bind(orderId).first<{id:string}>();
+  if (existing) return;
+  const attribution = await env.DB.prepare(
+    "SELECT v.affiliate_id,p.user_id,p.commission_rate FROM affiliate_visits v " +
+    "JOIN affiliate_profiles p ON p.id=v.affiliate_id " +
+    "WHERE v.converted_order_id=? AND p.status='active' LIMIT 1"
+  ).bind(orderId).first<{affiliate_id:string;user_id:string;commission_rate:number}>();
+  if (!attribution || attribution.user_id===userId) return;
+  const amount = Math.max(0,Math.floor(totalAmount * Math.max(0,Math.min(50,attribution.commission_rate)) / 100));
+  if (amount<=0) return;
+  await env.DB.prepare(
+    "INSERT INTO affiliate_commissions(id,affiliate_id,order_id,amount,status) VALUES(?,?,?,?,'pending')"
+  ).bind(id(),attribution.affiliate_id,orderId,amount).run();
+  await notify(env,attribution.user_id,"มีค่าคอมมิชชัน Affiliate ใหม่","คุณได้รับค่าคอมมิชชันรอตรวจสอบ ฿"+(amount/100).toFixed(2),"affiliate","/more",true);
+  await logActivity(env,null,"affiliate_commission","affiliate",orderId,"บันทึกค่าคอมมิชชัน ฿"+(amount/100).toFixed(2));
 }
 
 async function processAutomaticDelivery(env: Env, orderId: string, actor: User | null) {
@@ -595,6 +626,7 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
     await notify(env,order.user_id,"อัปเดตคำสั่งซื้อ "+order.order_number,labels[status]||status,"order","/orders",true);
     let effectiveStatus = status;
     if (status === "paid") {
+      await awardAffiliateCommission(env,order.user_id,orderId,order.total_amount);
       const delivery = await processAutomaticDelivery(env,orderId,user);
       if (delivery.ready) effectiveStatus = "completed";
     }
@@ -804,13 +836,20 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
       await env.DB.prepare("INSERT INTO affiliate_profiles(id,user_id,referral_code) VALUES(?,?,?)").bind(id(),user.id,code).run();
       profile = await env.DB.prepare("SELECT * FROM affiliate_profiles WHERE user_id=?").bind(user.id).first<Record<string,unknown>>();
     }
-    const total = await env.DB.prepare("SELECT COUNT(*) AS visits FROM affiliate_visits v JOIN affiliate_profiles p ON p.id=v.affiliate_id WHERE p.user_id=?").bind(user.id).first<{visits:number}>();
-    return json({ok:true,profile,visits:total?.visits||0});
+    const [visits,commissions] = await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS total FROM affiliate_visits WHERE affiliate_id=?").bind(profile!.id).first<{total:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS total,COALESCE(SUM(amount),0) AS amount,COALESCE(SUM(CASE WHEN status='pending' THEN amount ELSE 0 END),0) AS pending FROM affiliate_commissions WHERE affiliate_id=?").bind(profile!.id).first<{total:number;amount:number;pending:number}>()
+    ]);
+    return json({ok:true,profile,visits:visits?.total||0,commissions:commissions||{total:0,amount:0,pending:0}});
   }
   if (path === "/api/affiliate/visit" && method === "POST") {
     const d = await bodyJson(req);
-    const profile = await env.DB.prepare("SELECT id FROM affiliate_profiles WHERE referral_code=? AND status='active'").bind(String(d.code||"")).first<{id:string}>();
-    if (profile) await env.DB.prepare("INSERT INTO affiliate_visits(id,affiliate_id) VALUES(?,?)").bind(id(),profile.id).run();
+    const code = String(d.code||"").trim().toUpperCase();
+    const profile = await env.DB.prepare("SELECT id,user_id FROM affiliate_profiles WHERE referral_code=? AND status='active'").bind(code).first<{id:string;user_id:string}>();
+    if (profile && profile.user_id!==user?.id) {
+      await env.DB.prepare("INSERT INTO affiliate_visits(id,affiliate_id) VALUES(?,?)").bind(id(),profile.id).run();
+      return json({ok:true},200,{"set-cookie":cookieHeader(req,"member_affiliate",code,30*DAY)});
+    }
     return json({ok:true});
   }
   if (path === "/api/flash-sales" && method === "GET") {
