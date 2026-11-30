@@ -137,10 +137,10 @@ async function googleCallback(req: Request, env: Env) {
     if (!tokenData.id_token) throw new Error("Google did not return an ID token");
     const verified = await jwtVerify(tokenData.id_token,GOOGLE_JWKS,{
       issuer:["https://accounts.google.com","accounts.google.com"],
-      audience:env.GOOGLE_CLIENT_ID,
-      nonce:parts[1]
+      audience:env.GOOGLE_CLIENT_ID
     });
     const claims = verified.payload;
+    if (claims.nonce !== parts[1]) throw new Error("Google sign-in nonce mismatch");
     const sub = String(claims.sub || "");
     const email = String(claims.email || "").toLowerCase();
     const name = String(claims.name || email.split("@")[0] || "Member");

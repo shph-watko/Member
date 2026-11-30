@@ -32,11 +32,11 @@ const memberNav:{id:Page;label:string;icon:typeof Home}[] = [
   {id:"home",label:"หน้าหลัก",icon:Home},{id:"shop",label:"ร้านค้า",icon:Store},{id:"orders",label:"คำสั่งซื้อ",icon:Receipt},{id:"wallet",label:"กระเป๋า",icon:Wallet},{id:"account",label:"บัญชี",icon:UserRound}
 ];
 
-async function api(path:string, init:RequestInit={}) {
+async function api<T=any>(path:string, init:RequestInit={}):Promise<T> {
   const response = await fetch(path,{...init,credentials:"same-origin",headers:{"content-type":"application/json",...(init.headers||{})}});
-  const data = await response.json().catch(()=>({ok:false,error:"เกิดข้อผิดพลาด"}));
+  const data: any = await response.json().catch(()=>({ok:false,error:"เกิดข้อผิดพลาด"}));
   if (!response.ok || data.ok===false) throw new Error(data.error||"ทำรายการไม่สำเร็จ");
-  return data;
+  return data as T;
 }
 
 function Modal({dialog,onClose}:{dialog:DialogState;onClose:()=>void}) {
