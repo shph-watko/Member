@@ -127,7 +127,9 @@ async function googleDiagnostic(env: Env) {
   url.searchParams.set("scope","openid email profile");
   url.searchParams.set("state","diagnostic-state");
   url.searchParams.set("nonce","diagnostic-nonce");
-  url.searchParams.set("code_challenge","diagnostic-challenge");
+  const verifier = randomToken();
+  const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
+  url.searchParams.set("code_challenge",challenge);
   url.searchParams.set("code_challenge_method","S256");
   url.searchParams.set("prompt","select_account");
   try {
