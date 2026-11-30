@@ -910,6 +910,32 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
     ]);
     return json({ok:true,profile,visits:visits?.total||0,commissions:commissions||{total:0,amount:0,pending:0}});
   }
+  if (path === "/api/admin/affiliate-commissions" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const rows = await env.DB.prepare(
+      "SELECT c.*,u.name AS affiliate_name,u.email AS affiliate_email,o.order_number,o.total_amount AS order_total " +
+      "FROM affiliate_commissions c JOIN affiliate_profiles a ON a.id=c.affiliate_id " +
+      "JOIN users u ON u.id=a.user_id JOIN orders o ON o.id=c.order_id " +
+      "ORDER BY CASE c.status WHEN 'pending' THEN 0 ELSE 1 END,c.created_at DESC LIMIT 200"
+    ).all();
+    return json({ok:true,commissions:rows.results||[]});
+  }
+  const affiliateCommissionAction = path.match(/^\/api\/admin\/affiliate-commissions\/([^/]+)$/);
+  if (affiliateCommissionAction && method === "PATCH") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const d = await bodyJson(req);
+    const status = ["approved","paid","rejected"].includes(String(d.status)) ? String(d.status) : "";
+    if (!status) return fail("สถานะค่าคอมมิชชันไม่ถูกต้อง");
+    const commission = await env.DB.prepare(
+      "SELECT c.id,c.amount,c.status,a.user_id FROM affiliate_commissions c JOIN affiliate_profiles a ON a.id=c.affiliate_id WHERE c.id=?"
+    ).bind(affiliateCommissionAction[1]).first<{id:string;amount:number;status:string;user_id:string}>();
+    if (!commission) return fail("ไม่พบรายการค่าคอมมิชชัน",404);
+    if (commission.status==="paid" || commission.status==="rejected") return fail("รายการนี้ปิดสถานะแล้ว",409);
+    await env.DB.prepare("UPDATE affiliate_commissions SET status=? WHERE id=?").bind(status,commission.id).run();
+    await notify(env,commission.user_id,"อัปเดตค่าคอมมิชชัน Affiliate","สถานะรายการ: "+status,"affiliate","/more",true);
+    await logActivity(env,user,"update_affiliate_commission","affiliate",commission.id,"เปลี่ยนสถานะค่าคอมมิชชันเป็น "+status);
+    return json({ok:true,status});
+  }
   if (path === "/api/affiliate/visit" && method === "POST") {
     const d = await bodyJson(req);
     const code = String(d.code||"").trim().toUpperCase();
