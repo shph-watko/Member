@@ -12,7 +12,7 @@ import {
 type User = { id:string; name:string; email:string; avatar_url:string|null; role:string; member_tier:string; points_balance:number };
 type Product = { id:string; name:string; description:string; category:string; price:number; reseller_price:number; image_url?:string; stock:number|null; delivery_type:string };
 type Order = { id:string; order_number:string; status:string; payment_status:string; total_amount:number; created_at:string; item_count?:number };
-type Page = "home"|"shop"|"orders"|"wallet"|"account"|"admin"|"admin-orders"|"admin-products"|"admin-members"|"more"|"coupons"|"points"|"vip"|"reviews"|"affiliate"|"flash-sales"|"tickets"|"refunds"|"activity"|"delivery"|"tracking"|"order-types"|"anomalies"|"reseller";
+type Page = "home"|"shop"|"orders"|"wallet"|"account"|"admin"|"admin-orders"|"admin-products"|"admin-members"|"more"|"coupons"|"points"|"vip"|"reviews"|"affiliate"|"flash-sales"|"tickets"|"refunds"|"activity"|"delivery"|"tracking"|"order-types"|"anomalies"|"reseller"|"my-products"|"notifications"|"inventory"|"finance"|"reseller-admin"|"support-admin"|"reports"|"settings"|"notifications-admin"|"reseller-wallet"|"reseller-sales"|"reseller-customers"|"reseller-promos"|"reseller-withdrawals";
 type DialogState = { title:string; description?:string; fields?:Array<{name:string;label:string;placeholder?:string;type?:string;required?:boolean}>; submitLabel?:string; onSubmit?:(data:Record<string,string>)=>Promise<void> } | null;
 const money = (value:number) => new Intl.NumberFormat("th-TH",{style:"currency",currency:"THB",maximumFractionDigits:2}).format((value||0)/100);
 const dateText = (value:string) => new Date(value).toLocaleString("th-TH",{dateStyle:"medium",timeStyle:"short"});
@@ -22,8 +22,10 @@ const categoryText:Record<string,string> = {app:"แอพพรีเมีย�
 const featureGroups = [
   {title:"การขายและโปรโมชัน",items:[["coupons","คูปองส่วนลด",Ticket],["flash-sales","Flash Sale",Clock3],["reviews","รีวิวสินค้า",Star],["affiliate","ระบบ Affiliate",TrendingUp]]},
   {title:"สมาชิกและสิทธิประโยชน์",items:[["points","คะแนนสะสม",Gift],["vip","ระดับสมาชิก VIP",Trophy],["reseller","ระบบตัวแทน",Users]]},
-  {title:"บริการลูกค้าและออเดอร์",items:[["tickets","ระบบ Ticket",Headphones],["refunds","คืนเงิน / เคลม",RefreshCw],["tracking","ติดตามสถานะเรียลไทม์",Activity],["order-types","แยกออเดอร์ตามประเภท",Boxes]]},
-  {title:"ระบบหลังบ้าน",items:[["delivery","Auto Delivery",Download],["anomalies","แจ้งเตือนออเดอร์ผิดปกติ",CircleAlert],["activity","บันทึกกิจกรรม",FileText]]}
+  {title:"บริการลูกค้าและออเดอร์",items:[["tickets","ระบบ Ticket",Headphones],["refunds","คืนเงิน / เคลม",RefreshCw],["tracking","ติดตามสถานะเรียลไทม์",Activity],["order-types","แยกออเดอร์ตามประเภท",Boxes],["notifications","การแจ้งเตือนสมาชิก",Bell],["my-products","สินค้าของฉัน",Download]]},
+  {title:"จัดการร้านค้า",items:[["inventory","จัดการสต็อก",Package],["finance","การเงินและธุรกรรม",Wallet],["reseller-admin","จัดการตัวแทน",Users],["support-admin","รายการ Support",LifeBuoy],["reports","รายงานยอดขาย",TrendingUp],["settings","ตั้งค่าระบบ",Settings],["notifications-admin","ประกาศและการแจ้งเตือน",MailCheck]]},
+  {title:"เครื่องมือหลังบ้าน",items:[["activity","บันทึกกิจกรรม",FileText],["delivery","Auto Delivery",Download],["anomalies","แจ้งเตือนออเดอร์ผิดปกติ",CircleAlert]]},
+  {title:"เครื่องมือตัวแทน",items:[["reseller-wallet","เครดิตตัวแทน",Wallet],["reseller-sales","ยอดขายและกำไร",TrendingUp],["reseller-customers","ลูกค้าที่แนะนำ",Users],["reseller-promos","ลิงก์และโปรโมชั่น",Percent],["reseller-withdrawals","ถอนเครดิต",ArrowUpRight]]}
 ] as const;
 const adminNav:{id:Page;label:string;icon:typeof Home}[] = [
   {id:"admin",label:"ภาพรวม",icon:LayoutDashboard},{id:"admin-orders",label:"คำสั่งซื้อ",icon:Receipt},{id:"admin-products",label:"สินค้า",icon:Package},{id:"admin-members",label:"สมาชิก",icon:Users},{id:"more",label:"เมนูเพิ่ม",icon:Menu}
@@ -135,7 +137,21 @@ export default function App() {
       activity:{label:"บันทึกกิจกรรม",endpoint:"/api/admin/activity",key:"activities"},
       delivery:{label:"Auto Delivery",endpoint:"/api/admin/delivery-jobs",key:"jobs"},
       anomalies:{label:"ออเดอร์ผิดปกติ",endpoint:"/api/admin/anomalies",key:"anomalies"},
-      reseller:{label:"ระบบตัวแทน",endpoint:"/api/reseller/summary",key:"sales"}
+      reseller:{label:"ระบบตัวแทน",endpoint:"/api/reseller/summary",key:"sales"},
+      "my-products":{label:"สินค้าของฉัน",endpoint:"/api/my-products",key:"items"},
+      notifications:{label:"การแจ้งเตือน",endpoint:"/api/notifications",key:"notifications"},
+      inventory:{label:"จัดการสต็อก",endpoint:"/api/admin/inventory",key:"inventory"},
+      finance:{label:"การเงินและธุรกรรม",endpoint:"/api/admin/finance",key:"transactions"},
+      "reseller-admin":{label:"จัดการตัวแทน",endpoint:"/api/admin/resellers",key:"resellers"},
+      "support-admin":{label:"รายการ Support",endpoint:"/api/tickets",key:"tickets"},
+      reports:{label:"รายงานยอดขาย",endpoint:"/api/admin/reports",key:"daily"},
+      settings:{label:"ตั้งค่าระบบ",endpoint:"/api/admin/settings",key:"settings"},
+      "notifications-admin":{label:"ประกาศและการแจ้งเตือน",endpoint:"/api/admin/notifications",key:"notifications"},
+      "reseller-wallet":{label:"เครดิตตัวแทน",endpoint:"/api/reseller/wallet",key:"transactions"},
+      "reseller-sales":{label:"ยอดขายและกำไร",endpoint:"/api/reseller/summary",key:"sales"},
+      "reseller-customers":{label:"ลูกค้าที่แนะนำ",endpoint:"/api/reseller/customers",key:"customers"},
+      "reseller-promos":{label:"ลิงก์และโปรโมชั่น",endpoint:"/api/affiliate",key:"profile"},
+      "reseller-withdrawals":{label:"ถอนเครดิต",endpoint:"/api/reseller/withdrawals",key:"withdrawals"}
     };
     const item = config[id];
     if (!item) return;
@@ -146,7 +162,7 @@ export default function App() {
       setFeatureRows(Array.isArray(value)?value:value?[value]:[]);
     } catch (error) { setFeatureRows([]); setFeatureLabel(item.label); }
   },[]);
-  useEffect(()=>{if(["coupons","points","vip","reviews","affiliate","flash-sales","tickets","refunds","activity","delivery","anomalies","reseller"].includes(page)){loadFeature(page);}},[page,loadFeature]);
+  useEffect(()=>{if(["coupons","points","vip","reviews","affiliate","flash-sales","tickets","refunds","activity","delivery","anomalies","reseller","my-products","notifications","inventory","finance","reseller-admin","support-admin","reports","settings","notifications-admin","reseller-wallet","reseller-sales","reseller-customers","reseller-promos","reseller-withdrawals"].includes(page)){loadFeature(page);}},[page,loadFeature]);
 
   const go = (next:Page) => { setPage(next); setFeatureRows([]); };
   const addToCart = (productId:string) => setCart(v=>({...v,[productId]:Math.min(20,(v[productId]||0)+1)}));
@@ -211,11 +227,16 @@ export default function App() {
 
       {page==="orders" && <div className="page-stack"><div className="filter-strip"><span><RefreshCw size={14}/> อัปเดตสถานะอัตโนมัติทุก 8 วินาที</span><span>{orders.length} รายการ</span></div><section className="section-card"><div className="order-list">{orders.map(o=><OrderRow key={o.id} order={o} onTrack={()=>setDialog({title:"รายละเอียดคำสั่งซื้อ",description:"รายการนี้อัปเดตสถานะอัตโนมัติในหน้าคำสั่งซื้อ",fields:[{name:"order",label:"เลขออเดอร์",placeholder:o.order_number,required:false},{name:"status",label:"สถานะ",placeholder:statusText[o.status]||o.status,required:false}]})}/>)}</div>{orders.length===0&&<Empty title="ไม่พบคำสั่งซื้อ" sub="เมื่อคุณสั่งซื้อสินค้า รายการจะแสดงตรงนี้" icon={Receipt}/>}</section></div>}
 
-      {page==="wallet" && <div className="page-stack"><section className="balance-panel"><span>คะแนนสะสมของคุณ</span><strong>{(user.points_balance||0).toLocaleString("th-TH")} <small>คะแนน</small></strong><p>สะสมจากคำสั่งซื้อที่สำเร็จและแลกสิทธิพิเศษตามระดับสมาชิก</p><button className="light-button" onClick={()=>go("points")}>ดูประวัติคะแนน <ArrowRight size={15}/></button></section>{isReseller&&<section className="section-card"><div className="section-heading"><h2>เครดิตตัวแทน</h2><button className="text-button" onClick={()=>go("reseller")}>รายละเอียด</button></div><p className="muted">ดูยอดเครดิต ประวัติซื้อราคาตัวแทน และรายงานกำไร</p></section>}<div className="quick-grid">{[{label:"ระดับ VIP",icon:Trophy,page:"vip" as Page},{label:"คูปองของฉัน",icon:Ticket,page:"coupons" as Page},{label:"Affiliate",icon:TrendingUp,page:"affiliate" as Page},{label:"คืนเงิน / เคลม",icon:RefreshCw,page:"refunds" as Page}].map(x=><button className="quick-tile" key={x.label} onClick={()=>go(x.page)}><x.icon size={20}/><span>{x.label}</span><ChevronRight size={15}/></button>)}</div></div>}
+      {page==="wallet" && <div className="page-stack"><section className="balance-panel"><span>คะแนนสะสมของคุณ</span><strong>{(user.points_balance||0).toLocaleString("th-TH")} <small>คะแนน</small></strong><p>สะสมจากคำสั่งซื้อที่สำเร็จและแลกสิทธิพิเศษตามระดับสมาชิก</p><button className="light-button" onClick={()=>go("points")}>ดูประวัติคะแนน <ArrowRight size={15}/></button></section>{isReseller&&<section className="section-card"><div className="section-heading"><h2>พื้นที่ตัวแทน</h2><button className="text-button" onClick={()=>go("reseller")}>ภาพรวม</button></div><div className="quick-grid">{[{label:"เครดิตตัวแทน",icon:Wallet,page:"reseller-wallet" as Page},{label:"ยอดขายและกำไร",icon:TrendingUp,page:"reseller-sales" as Page},{label:"ลูกค้าที่แนะนำ",icon:Users,page:"reseller-customers" as Page},{label:"ถอนเครดิต",icon:ArrowUpRight,page:"reseller-withdrawals" as Page},{label:"ลิงก์โปรโมชั่น",icon:Percent,page:"reseller-promos" as Page}].map(x=><button className="quick-tile" key={x.label} onClick={()=>go(x.page)}><x.icon size={20}/><span>{x.label}</span><ChevronRight size={15}/></button>)}</div></section>}<div className="quick-grid">{[{label:"ระดับ VIP",icon:Trophy,page:"vip" as Page},{label:"คูปองของฉัน",icon:Ticket,page:"coupons" as Page},{label:"Affiliate",icon:TrendingUp,page:"affiliate" as Page},{label:"คืนเงิน / เคลม",icon:RefreshCw,page:"refunds" as Page}].map(x=><button className="quick-tile" key={x.label} onClick={()=>go(x.page)}><x.icon size={20}/><span>{x.label}</span><ChevronRight size={15}/></button>)}</div></div>}
 
       {page==="account" && <div className="page-stack"><section className="profile-card"><img src={user.avatar_url||"https://placehold.co/80x80/e8f2fb/5c86ab?text=M"} alt="โปรไฟล์"/><div><strong>{user.name}</strong><span>{user.email}</span><small>{user.role==="admin"||user.role==="super_admin"?"ผู้ดูแลระบบ":user.role==="reseller"?"ตัวแทนจำหน่าย":"สมาชิก "+user.member_tier}</small></div><button className="icon-button" onClick={openProfileEdit}><Settings size={18}/></button></section>
         <section className="section-card"><div className="section-heading"><div><h2>จัดการบัญชี</h2><p>ข้อมูลสมาชิกและการบริการ</p></div></div><div className="settings-list">
           <SettingRow icon={UserRound} label="แก้ไขชื่อที่แสดง" onClick={openProfileEdit}/>
+          <SettingRow icon={Download} label="สินค้าของฉัน / ดาวน์โหลด" onClick={()=>go("my-products")}/>
+          <SettingRow icon={Bell} label="กล่องแจ้งเตือน" onClick={()=>go("notifications")}/>
+          <SettingRow icon={Activity} label="ติดตามสถานะออเดอร์" onClick={()=>go("tracking")}/>
+          <SettingRow icon={Star} label="รีวิวสินค้า" onClick={()=>go("reviews")}/>
+          <SettingRow icon={Clock3} label="Flash Sale" onClick={()=>go("flash-sales")}/>
           <SettingRow icon={Bell} label={"การแจ้งเตือน ("+unread+" รายการใหม่)"} onClick={()=>setDialog({title:"การแจ้งเตือนล่าสุด",description:notifications.slice(0,5).map(n=>n.title+" — "+n.body).join("\n")||"ไม่มีรายการแจ้งเตือน",submitLabel:"อ่านแล้ว",onSubmit:async()=>{for(const n of notifications.filter(v=>!v.read_at)) await api("/api/notifications/"+n.id+"/read",{method:"POST",body:"{}"});await refresh();}})}/>
           <SettingRow icon={Trophy} label="ระดับสมาชิก VIP" onClick={()=>go("vip")}/>
           <SettingRow icon={Gift} label="คะแนนสะสม" onClick={()=>go("points")}/>
@@ -237,7 +258,7 @@ export default function App() {
 
       {page==="more" && <div className="page-stack">{featureGroups.map(group=><section className="section-card" key={group.title}><div className="section-heading"><h2>{group.title}</h2></div><div className="feature-grid">{group.items.map(([id,label,Icon])=><button key={id} className="feature-tile" onClick={()=>go(id as Page)}><span className="feature-icon"><Icon size={20}/></span><span>{label}</span><ChevronRight size={15}/></button>)}</div></section>)}</div>}
 
-      {["coupons","points","vip","reviews","affiliate","flash-sales","tickets","refunds","activity","delivery","anomalies","reseller","tracking","order-types"].includes(page) && <FeaturePage page={page} rows={featureRows} label={featureLabel||pageTitle[page]} isAdmin={!!isAdmin} onTicket={openTicket} onCoupon={openCoupon} onFlash={openFlashSale} onRefresh={()=>loadFeature(page)} onGo={go} onToast={flash}/>}
+      {["coupons","points","vip","reviews","affiliate","flash-sales","tickets","refunds","activity","delivery","anomalies","reseller","tracking","order-types","my-products","notifications","inventory","finance","reseller-admin","support-admin","reports","settings","notifications-admin","reseller-wallet","reseller-sales","reseller-customers","reseller-promos","reseller-withdrawals"].includes(page) && <FeaturePage page={page} rows={featureRows} label={featureLabel||pageTitle[page]} isAdmin={!!isAdmin} onTicket={openTicket} onCoupon={openCoupon} onFlash={openFlashSale} onRefresh={()=>loadFeature(page)} onGo={go} onToast={flash}/>}
     </main>
     <nav className="bottom-nav" aria-label="เมนูหลัก">{bottomNav.map(item=><button key={item.id} className={page===item.id?"active":""} onClick={()=>go(item.id)}><item.icon size={20}/><span>{item.label}</span></button>)}</nav>
     <Modal dialog={dialog} onClose={()=>setDialog(null)}/>
@@ -256,7 +277,7 @@ function FeaturePage({page,rows,label,isAdmin,onTicket,onCoupon,onFlash,onRefres
   const desc:Record<string,string> = {
     coupons:"สร้างและจัดการรหัสส่วนลด รวมถึงดูจำนวนครั้งที่ใช้งาน",points:"ดูคะแนนสะสมและประวัติการได้รับหรือใช้คะแนน",vip:"กำหนดระดับ Bronze, Silver, Gold และ Platinum ตามยอดซื้อสะสม",reviews:"รีวิวสินค้าจะแสดงหลังตรวจสอบและอนุมัติ",affiliate:"ลิงก์แนะนำสินค้าและติดตามยอดผู้เข้าชม", "flash-sales":"กำหนดช่วงเวลาและราคาพิเศษของสินค้า",tickets:"ติดตามการแจ้งปัญหาและการตอบกลับจากแอดมิน",refunds:"ตรวจสอบคำขอคืนเงินและเคลมสินค้า",activity:"บันทึกการเปลี่ยนแปลงของแอดมินและรายการสำคัญ",delivery:"งานส่งมอบสินค้าอัตโนมัติและประวัติการดำเนินการ",anomalies:"ค้นหาออเดอร์ที่ค้างเกินเวลาที่กำหนด",reseller:"ดูเครดิต รายได้ และสถานะตัวแทน",tracking:"สถานะออเดอร์จะรีเฟรชอัตโนมัติในหน้าคำสั่งซื้อ", "order-types":"คำสั่งซื้อแยกตามหมวดแอพ เติมเกม และฟอนต์"
   };
-  const adminOnly = ["coupons","flash-sales","activity","delivery","anomalies"].includes(page);
+  const adminOnly = ["coupons","flash-sales","activity","delivery","anomalies","inventory","finance","reseller-admin","support-admin","reports","settings","notifications-admin"].includes(page);
   const data = Array.isArray(rows)?rows:[];
   const showRows = data.length>0;
   const newAction = () => {
@@ -265,6 +286,8 @@ function FeaturePage({page,rows,label,isAdmin,onTicket,onCoupon,onFlash,onRefres
     else if(page==="tickets")onTicket();
     else if(page==="refunds")onGo("orders");
     else if(page==="reseller")api("/api/reseller/apply",{method:"POST",body:"{}"}).then(()=>onToast("ส่งคำขอสมัครตัวแทนแล้ว")).catch(e=>onToast(e.message));
+    else if(page==="reseller-wallet")onToast("กรุณาเลือกคำขอเติมเครดิตจากฝ่ายตัวแทน");
+    else if(page==="reseller-withdrawals")onToast("ใช้ปุ่มถอนเครดิตหลังตรวจสอบยอดคงเหลือ");
     else onToast("ฟังก์ชันนี้พร้อมเชื่อมต่อการตั้งค่าจากหลังบ้าน");
   };
   return <div className="page-stack">

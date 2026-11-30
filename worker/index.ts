@@ -217,6 +217,9 @@ async function createOrder(req: Request, env: Env, user: User) {
   await env.DB.batch(statements);
   await env.DB.prepare("INSERT INTO payments(id,order_id,amount,method,status) VALUES(?,?,?,'manual_transfer','pending')").bind(id(),orderId,total).run();
   await notify(env,null,"มีคำสั่งซื้อใหม่",orderNumber + " • " + user.name + " • ฿" + (total/100).toFixed(2),"order","/admin/orders");
+  for (const adminEmail of (env.ADMIN_EMAILS||"").split(",").map(v=>v.trim()).filter(Boolean)) {
+    await sendEmail(env,null,adminEmail,"มีคำสั่งซื้อใหม่ "+orderNumber,"มีคำสั่งซื้อใหม่จาก "+user.name+" ยอดชำระ ฿"+(total/100).toFixed(2)+" กรุณาเข้าระบบหลังบ้านเพื่อตรวจสอบ","admin-new-order");
+  }
   return json({ok:true,orderId,orderNumber,total,status:"pending_payment"},201);
 }
 
@@ -255,6 +258,13 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
     if (query) { sql += " AND (name LIKE ? OR description LIKE ?)"; params.push("%"+query+"%","%"+query+"%"); }
     sql += " ORDER BY sort_order ASC,created_at DESC LIMIT 100";
     const result = await env.DB.prepare(sql).bind(...params).all();
+    if (!admin) {
+      const publicProducts = (result.results||[]).map((row:Record<string,unknown>) => {
+        const { download_url, ...safe } = row;
+        return safe;
+      });
+      return json({ok:true,products:publicProducts});
+    }
     return json({ok:true,products:result.results||[]});
   }
   const productMatch = path.match(/^\/api\/products\/([^/]+)$/);
@@ -613,6 +623,148 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
       await env.DB.prepare("UPDATE users SET role=?,updated_at=datetime('now') WHERE id=? AND role IN ('customer','reseller')").bind(status==="approved"?"reseller":"customer",reseller.user_id).run();
       await notify(env,reseller.user_id,status==="approved"?"อนุมัติตัวแทนแล้ว":"ผลการสมัครตัวแทน","สถานะคำขอของคุณ: "+status,"reseller","/account",true);
     }
+    return json({ok:true,status});
+  }
+  if (path === "/api/my-products" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const rows = await env.DB.prepare(
+      "SELECT oi.id,oi.order_id,oi.product_id,oi.product_name,oi.product_category,oi.quantity,o.order_number,o.status,o.completed_at,"+
+      "p.download_url,p.license_type,(SELECT dj.result_json FROM delivery_jobs dj WHERE dj.order_id=o.id AND dj.status='completed' ORDER BY dj.created_at DESC LIMIT 1) AS delivery_json "+
+      "FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN products p ON p.id=oi.product_id "+
+      "WHERE o.user_id=? AND o.payment_status='paid' AND o.status IN ('delivered','completed','game_completed','email_retrieved') ORDER BY o.completed_at DESC LIMIT 100"
+    ).bind(user.id).all();
+    return json({ok:true,items:rows.results||[]});
+  }
+  if (path === "/api/admin/inventory" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const rows = await env.DB.prepare(
+      "SELECT p.id,p.sku,p.name,p.category,p.stock,p.delivery_type,p.is_active,"+
+      "(SELECT COUNT(*) FROM product_licenses l WHERE l.product_id=p.id AND l.status='available') AS available_licenses,"+
+      "(SELECT COUNT(*) FROM product_licenses l WHERE l.product_id=p.id AND l.status='delivered') AS delivered_licenses "+
+      "FROM products p ORDER BY p.created_at DESC LIMIT 200"
+    ).all();
+    return json({ok:true,inventory:rows.results||[]});
+  }
+  if (path === "/api/admin/finance" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const [gross,refunds,unverified,pendingWallet,transactions] = await Promise.all([
+      env.DB.prepare("SELECT COALESCE(SUM(total_amount),0) AS value FROM orders WHERE payment_status='paid'").first<{value:number}>(),
+      env.DB.prepare("SELECT COALESCE(SUM(refund_amount),0) AS value FROM refund_claims WHERE status='refunded'").first<{value:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS value FROM payments WHERE status IN ('pending','submitted')").first<{value:number}>(),
+      env.DB.prepare("SELECT COUNT(*) AS value FROM wallet_transactions WHERE status='pending'").first<{value:number}>(),
+      env.DB.prepare("SELECT wt.*,u.name,u.email FROM wallet_transactions wt JOIN users u ON u.id=wt.user_id ORDER BY wt.created_at DESC LIMIT 100").all()
+    ]);
+    return json({ok:true,summary:{gross:gross?.value||0,refunds:refunds?.value||0,net:(gross?.value||0)-(refunds?.value||0),unverified:unverified?.value||0,pendingWallet:pendingWallet?.value||0},transactions:transactions.results||[]});
+  }
+  if (path === "/api/admin/reports" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const [daily,category,topProducts] = await Promise.all([
+      env.DB.prepare("SELECT date(created_at) AS day,COUNT(*) AS orders,COALESCE(SUM(total_amount),0) AS sales FROM orders WHERE payment_status='paid' AND created_at>=datetime('now','-30 days') GROUP BY date(created_at) ORDER BY day DESC").all(),
+      env.DB.prepare("SELECT category,COUNT(*) AS orders,COALESCE(SUM(total_amount),0) AS sales FROM orders WHERE payment_status='paid' GROUP BY category").all(),
+      env.DB.prepare("SELECT oi.product_name,SUM(oi.quantity) AS quantity,SUM(oi.total_price) AS sales FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.payment_status='paid' GROUP BY oi.product_id ORDER BY quantity DESC LIMIT 10").all()
+    ]);
+    return json({ok:true,daily:daily.results||[],byCategory:category.results||[],topProducts:topProducts.results||[]});
+  }
+  if (path === "/api/admin/settings" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const rows = await env.DB.prepare("SELECT key,value,updated_at FROM app_settings ORDER BY key").all();
+    return json({ok:true,settings:rows.results||[]});
+  }
+  if (path === "/api/admin/settings" && method === "POST") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const d = await bodyJson(req);
+    const key = String(d.key||"").trim().slice(0,80);
+    const value = String(d.value??"").slice(0,2000);
+    if (!key) return fail("กรุณาระบุชื่อการตั้งค่า");
+    await env.DB.prepare("INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime('now')").bind(key,value).run();
+    await logActivity(env,user,"update_setting","setting",key,"แก้ไขการตั้งค่า "+key);
+    return json({ok:true});
+  }
+  if (path === "/api/admin/notifications" && method === "GET") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const rows = await env.DB.prepare("SELECT * FROM notifications ORDER BY created_at DESC LIMIT 100").all();
+    return json({ok:true,notifications:rows.results||[]});
+  }
+  if (path === "/api/admin/notifications" && method === "POST") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const d = await bodyJson(req);
+    const title = String(d.title||"").trim().slice(0,120);
+    const body = String(d.body||"").trim().slice(0,1000);
+    if (!title || !body) return fail("กรุณากรอกหัวข้อและข้อความ");
+    const targetRole = String(d.targetRole||"").trim();
+    if (d.userId) {
+      await notify(env,String(d.userId),title,body,"announcement",String(d.link||"")||null,true);
+    } else {
+      await env.DB.prepare("INSERT INTO notifications(id,user_id,target_role,title,body,type,link) VALUES(?,NULL,?,?,?,'announcement',?)").bind(id(),targetRole||null,title,body,String(d.link||"")||null).run();
+    }
+    await logActivity(env,user,"send_notification","notification",null,"ส่งประกาศ "+title);
+    return json({ok:true},201);
+  }
+  if (path === "/api/reseller/wallet" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const [wallet,transactions] = await Promise.all([
+      env.DB.prepare("SELECT balance FROM reseller_wallets WHERE user_id=?").bind(user.id).first<{balance:number}>(),
+      env.DB.prepare("SELECT * FROM wallet_transactions WHERE user_id=? ORDER BY created_at DESC LIMIT 100").bind(user.id).all()
+    ]);
+    return json({ok:true,balance:wallet?.balance||0,transactions:transactions.results||[]});
+  }
+  if (path === "/api/reseller/topups" && method === "POST") {
+    if (!user || user.role!=="reseller") return fail("เมนูนี้สำหรับตัวแทนที่ได้รับอนุมัติแล้ว",403);
+    const d = await bodyJson(req);
+    const amount = Math.max(1000,Math.floor(Number(d.amount)||0));
+    const reference = id();
+    await env.DB.prepare("INSERT INTO wallet_transactions(id,user_id,amount,type,status,reference_type,reference_id,note) VALUES(?,?,?,'topup','pending','topup_request',?,?)")
+      .bind(reference,user.id,amount,reference,String(d.note||"ขอเติมเครดิตตัวแทน")).run();
+    await notify(env,null,"มีคำขอเติมเครดิตตัวแทน",user.name+" ขอเติมเครดิต ฿"+(amount/100).toFixed(2),"wallet","/more");
+    return json({ok:true,requestId:reference,status:"pending"},201);
+  }
+  if (path === "/api/reseller/withdrawals" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const rows = await env.DB.prepare("SELECT * FROM wallet_transactions WHERE user_id=? AND type='withdrawal' ORDER BY created_at DESC LIMIT 100").bind(user.id).all();
+    return json({ok:true,withdrawals:rows.results||[]});
+  }
+  if (path === "/api/reseller/withdrawals" && method === "POST") {
+    if (!user || user.role!=="reseller") return fail("เมนูนี้สำหรับตัวแทนที่ได้รับอนุมัติแล้ว",403);
+    const d = await bodyJson(req);
+    const amount = Math.max(1000,Math.floor(Number(d.amount)||0));
+    const wallet = await env.DB.prepare("SELECT balance FROM reseller_wallets WHERE user_id=?").bind(user.id).first<{balance:number}>();
+    const pending = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS value FROM wallet_transactions WHERE user_id=? AND type='withdrawal' AND status='pending'").bind(user.id).first<{value:number}>();
+    if ((wallet?.balance||0)-(pending?.value||0)<amount) return fail("ยอดเครดิตไม่เพียงพอ",409);
+    const requestId = id();
+    await env.DB.prepare("INSERT INTO wallet_transactions(id,user_id,amount,type,status,reference_type,reference_id,note) VALUES(?,?,?,'withdrawal','pending','withdrawal_request',?,?)")
+      .bind(requestId,user.id,amount,requestId,String(d.note||"ขอถอนเครดิต")).run();
+    await notify(env,null,"มีคำขอถอนเครดิตตัวแทน",user.name+" ขอถอนเครดิต ฿"+(amount/100).toFixed(2),"wallet","/more");
+    return json({ok:true,requestId,status:"pending"},201);
+  }
+  if (path === "/api/reseller/customers" && method === "GET") {
+    if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
+    const rows = await env.DB.prepare(
+      "SELECT DISTINCT u.id,u.name,u.email,o.order_number,o.total_amount,o.created_at FROM affiliate_profiles a "+
+      "JOIN affiliate_visits v ON v.affiliate_id=a.id JOIN orders o ON o.id=v.converted_order_id "+
+      "JOIN users u ON u.id=o.user_id WHERE a.user_id=? ORDER BY o.created_at DESC LIMIT 100"
+    ).bind(user.id).all();
+    return json({ok:true,customers:rows.results||[]});
+  }
+  const walletDecision = path.match(/^\/api\/admin\/wallet-transactions\/([^/]+)$/);
+  if (walletDecision && method === "PATCH") {
+    if (!admin) return fail("ไม่มีสิทธิ์ดำเนินการ",403);
+    const d = await bodyJson(req);
+    const status = d.status==="approved"?"approved":d.status==="rejected"?"rejected":"pending";
+    const tx = await env.DB.prepare("SELECT id,user_id,amount,type,status FROM wallet_transactions WHERE id=?").bind(walletDecision[1]).first<{id:string;user_id:string;amount:number;type:string;status:string}>();
+    if (!tx || tx.status!=="pending" || !["topup","withdrawal"].includes(tx.type)) return fail("ไม่พบคำขอหรือรายการนี้ถูกจัดการแล้ว",404);
+    if (status==="approved") {
+      const delta = tx.type==="withdrawal" ? -tx.amount : tx.amount;
+      const wallet = await env.DB.prepare("SELECT balance FROM reseller_wallets WHERE user_id=?").bind(tx.user_id).first<{balance:number}>();
+      if ((wallet?.balance||0)+delta<0) return fail("ยอดเครดิตไม่เพียงพอสำหรับการถอน",409);
+      await env.DB.batch([
+        env.DB.prepare("UPDATE reseller_wallets SET balance=balance+?,updated_at=datetime('now') WHERE user_id=?").bind(delta,tx.user_id),
+        env.DB.prepare("UPDATE wallet_transactions SET status='approved' WHERE id=?").bind(tx.id)
+      ]);
+    } else {
+      await env.DB.prepare("UPDATE wallet_transactions SET status=? WHERE id=?").bind(status,tx.id).run();
+    }
+    await notify(env,tx.user_id,status==="approved"?"คำขอเครดิตได้รับการอนุมัติ":"คำขอเครดิตไม่ได้รับการอนุมัติ","รายการ "+tx.type+" ฿"+(tx.amount/100).toFixed(2)+" : "+status,"wallet","/wallet",true);
+    await logActivity(env,user,"review_wallet_transaction","wallet",tx.id,"จัดการคำขอ "+tx.type+" เป็น "+status);
     return json({ok:true,status});
   }
   if (path === "/api/admin/overview" && method === "GET") {
