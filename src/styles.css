@@ -4,3 +4,31 @@
 @media(min-width:850px){.page-stack{gap:20px}.bottom-nav{width:min(700px,calc(100% - 40px));left:50%;right:auto;transform:translateX(-50%);bottom:16px;border:1px solid #e4eaed;border-radius:21px;height:70px;box-shadow:0 12px 35px #41586d14;padding:7px 18px}.app-shell{padding-bottom:110px}.toast{bottom:104px}}
 @media(max-width:720px){.topbar{height:62px;padding:0 15px}.user-chip span{display:none}.user-chip{padding-right:6px}.main-content{padding:22px 14px 35px}.page-heading{align-items:flex-start;flex-direction:column;gap:8px}.heading-date{display:none}.welcome-panel{padding:22px 20px;min-height:166px}.welcome-panel h2{font-size:20px}.welcome-panel p{max-width:210px;font-size:11px}.welcome-graphic{width:76px;height:76px;border-radius:26px;margin-right:0}.welcome-graphic svg{width:40px}.stats-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.stat-card{min-height:104px;padding:13px}.stat-card strong{font-size:19px}.section-card{padding:16px}.product-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.product-cover{height:112px}.product-info{padding:11px}.product-info h3{font-size:11px}.product-info p{font-size:9px}.order-row{gap:8px}.order-end strong{font-size:10px}.order-main strong{font-size:10px}.order-main small{font-size:9px}.feature-grid{grid-template-columns:1fr}.quick-grid{gap:8px}.quick-tile{padding:11px;font-size:10px}.login-card{padding:24px 21px}.login-card h1{font-size:24px}.page-heading h1{font-size:22px}.bottom-nav{height:72px}.bottom-nav button span{font-size:8px}.cart-bar{bottom:78px}.admin-order-actions select{max-width:145px}.profile-card{padding:14px}.feature-intro{padding:13px}.vip-grid{grid-template-columns:1fr 1fr}}
 @media(max-width:380px){.product-grid{grid-template-columns:1fr}.product-cover{height:145px}.bottom-nav button span{font-size:7px}.bottom-nav button svg{width:18px}.welcome-graphic{display:none}.order-mark{width:32px;height:32px}.status-pill{font-size:8px;padding:4px 6px}}
+.tracking-modal{width:min(100%,560px);padding:26px;display:flex;flex-direction:column;gap:12px}
+.tracking-modal h2{margin:0;font-size:21px}
+.tracking-summary{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;padding:14px;border:1px solid #e7edf1;background:#fafcfd;border-radius:15px}
+.tracking-summary small,.tracking-item small{display:block;color:#8a9aa7;font-size:10px;margin-bottom:4px}
+.tracking-summary strong{font-size:13px;color:#2d4558}
+.tracking-total{text-align:right}
+.tracking-summary .status-pill{grid-column:1/-1;justify-self:start}
+.tracking-section{border:1px solid #e9eef1;border-radius:15px;padding:14px}
+.tracking-section h3{display:flex;align-items:center;gap:8px;font-size:12px;margin:0 0 12px;color:#5d7e99}
+.tracking-item{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 0;border-top:1px solid #eff2f4}
+.tracking-item:first-of-type{border-top:0}
+.tracking-item strong{font-size:11px}
+.tracking-item b{font-size:11px}
+.tracking-timeline{display:flex;flex-direction:column}
+.tracking-event{display:flex;gap:11px;position:relative;padding:0 0 14px;min-height:48px}
+.tracking-event:not(:last-child):before{content:"";position:absolute;left:10px;top:20px;bottom:-1px;width:1px;background:#dce8ef}
+.tracking-event-dot{z-index:1;width:21px;height:21px;flex:none;border-radius:50%;display:grid;place-items:center;background:#e8f2fa;color:#6399c2}
+.tracking-event-dot span{width:6px;height:6px;border-radius:50%;background:#8bb6d7}
+.tracking-event strong{font-size:11px}
+.tracking-event small{display:block;color:#8c9aa5;font-size:10px;margin-top:3px;line-height:1.5}
+.tracking-live{display:flex;align-items:center;gap:7px;color:#8799a6;font-size:10px;margin:0}
+.tracking-live span{width:7px;height:7px;border-radius:50%;background:#67b48c;box-shadow:0 0 0 4px #e7f5ed}
+.tracking-error{color:#b65f68;font-size:12px}
+.tracking-loading{display:flex;align-items:center;gap:9px;color:#7e91a1;font-size:12px;padding:20px 0}
+.tracking-delivery{font-size:11px}
+.tracking-delivery summary{cursor:pointer;color:#5f8fb5;font-weight:700}
+.tracking-delivery pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f8f9;padding:12px;border-radius:10px;font-size:10px;color:#496075;max-height:200px;overflow:auto}
+@media(max-width:520px){.tracking-modal{padding:22px 18px;border-radius:20px}.tracking-summary{grid-template-columns:1fr}.tracking-total{text-align:left}.tracking-summary .status-pill{grid-column:auto}}
