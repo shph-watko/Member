@@ -117,52 +117,52 @@ async function googleStart(req: Request, env: Env) {
   }});
 }
 async function googleDiagnostic(env: Env) {
+  const report: Record<string, unknown> = {
+    hasClientId: !!env.GOOGLE_CLIENT_ID,
+    hasClientSecret: !!env.GOOGLE_CLIENT_SECRET,
+    hasRedirectUri: !!env.GOOGLE_REDIRECT_URI,
+    clientIdFormat: !!env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_ID.endsWith(".apps.googleusercontent.com"),
+    callbackUri: env.GOOGLE_REDIRECT_URI || "(missing)"
+  };
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REDIRECT_URI) {
-    return json({ ok:false, stage:"worker_config", hasClientId:!!env.GOOGLE_CLIENT_ID, hasClientSecret:!!env.GOOGLE_CLIENT_SECRET, hasRedirectUri:!!env.GOOGLE_REDIRECT_URI },503);
+    report.googleStatus = "not tested";
+    report.result = "missing_worker_secret";
+  } else {
+    try {
+      const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+      authUrl.searchParams.set("client_id",env.GOOGLE_CLIENT_ID);
+      authUrl.searchParams.set("redirect_uri",env.GOOGLE_REDIRECT_URI);
+      authUrl.searchParams.set("response_type","code");
+      authUrl.searchParams.set("scope","openid email profile");
+      authUrl.searchParams.set("state",randomToken());
+      authUrl.searchParams.set("nonce",randomToken());
+      const verifier = randomToken();
+      const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
+      authUrl.searchParams.set("code_challenge",challenge);
+      authUrl.searchParams.set("code_challenge_method","S256");
+      authUrl.searchParams.set("prompt","select_account");
+      const googleResponse = await fetch(authUrl.toString(),{redirect:"manual",headers:{accept:"text/html"}});
+      const googleLocation = googleResponse.headers.get("location");
+      const html = await googleResponse.text();
+      const lower = html.toLowerCase();
+      const knownErrors = ["redirect_uri_mismatch","invalid_client","invalid_request","unauthorized_client","access_denied"];
+      const hint = knownErrors.find(x=>lower.includes(x)) || null;
+      report.googleStatus = googleResponse.status;
+      report.googleRedirectHost = googleLocation ? new URL(googleLocation,authUrl).host : null;
+      report.googleErrorHint = hint;
+      report.result = hint || (googleResponse.status >= 200 && googleResponse.status < 400 ? "google_replied" : "google_rejected_request");
+    } catch (error) {
+      report.googleStatus = "network_error";
+      report.googleErrorHint = error instanceof Error ? error.message.slice(0,180) : "Google request failed";
+      report.result = "network_error";
+    }
   }
-  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  url.searchParams.set("client_id",env.GOOGLE_CLIENT_ID);
-  url.searchParams.set("redirect_uri",env.GOOGLE_REDIRECT_URI);
-  url.searchParams.set("response_type","code");
-  url.searchParams.set("scope","openid email profile");
-  url.searchParams.set("state","diagnostic-state");
-  url.searchParams.set("nonce","diagnostic-nonce");
-  const verifier = randomToken();
-  const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
-  url.searchParams.set("code_challenge",challenge);
-  url.searchParams.set("code_challenge_method","S256");
-  url.searchParams.set("prompt","select_account");
-  try {
-    const response = await fetch(url.toString(),{redirect:"manual",headers:{accept:"text/html"}});
-    const location = response.headers.get("location");
-    const target = location ? new URL(location,url) : null;
-    const html = await response.text();
-    const lowerHtml = html.toLowerCase();
-    const titleStart = lowerHtml.indexOf("<title");
-    const titleOpenEnd = titleStart >= 0 ? html.indexOf(">",titleStart) : -1;
-    const titleClose = titleOpenEnd >= 0 ? lowerHtml.indexOf("</title>",titleOpenEnd) : -1;
-    const title = titleClose > titleOpenEnd ? html.slice(titleOpenEnd+1,titleClose).replace(/<[^>]*>/g," ").trim().slice(0,120) : null;
-    const errorTokens = ["redirect_uri_mismatch","invalid_client","invalid_request","unauthorized_client","access_denied","error 400"];
-    const visibleError = errorTokens.find(token=>lowerHtml.includes(token)) || null;
-    const authError = target?.searchParams.get("authError") || null;
-    const report = {
-      ok:response.status>=200 && response.status<400 && !visibleError && !authError,
-      stage:"google_authorize_probe",
-      hasClientId:true,
-      clientIdFormat:env.GOOGLE_CLIENT_ID.endsWith(".apps.googleusercontent.com"),
-      callbackUri:env.GOOGLE_REDIRECT_URI,
-      googleStatus:response.status,
-      googleLocationHost:target?.host || null,
-      googleLocationPath:target?.pathname || null,
-      googleAuthError:authError ? authError.slice(0,160) : null,
-      googlePageTitle:title,
-      googleErrorHint:visibleError
-    };
-    console.log("MEMBER_OAUTH_DIAGNOSTIC",JSON.stringify(report));
-    return json(report);
-  } catch (error) {
-    return json({ok:false,stage:"google_network_probe",error:error instanceof Error?error.message:"Google connection failed"},502);
-  }
+  console.log("MEMBER_OAUTH_DIAGNOSTIC",JSON.stringify(report));
+  const rows = Object.entries(report).map(([key,value]) =>
+    "<tr><th>" + htmlEscape(key) + "</th><td>" + htmlEscape(String(value)) + "</td></tr>"
+  ).join("");
+  const body = "<!doctype html><html lang='th'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Member OAuth Check</title><style>body{font-family:system-ui,sans-serif;background:#f4f7fa;color:#24394b;padding:24px;margin:0}.card{max-width:680px;margin:4vh auto;background:white;border:1px solid #dce7ef;border-radius:20px;padding:24px;box-shadow:0 12px 36px #18364a12}h1{font-size:22px}p{color:#647b8e}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:11px 8px;border-bottom:1px solid #edf1f4;font-size:13px;word-break:break-word}th{width:42%;color:#5e7d97}a{display:inline-block;margin-top:20px;padding:12px 18px;border-radius:12px;background:#78a9d1;color:white;text-decoration:none;font-weight:700}</style><main class='card'><h1>Member — ตรวจสอบ Google Login</h1><p>หน้านี้มาจาก Cloudflare Worker โดยตรง ไม่ใช่หน้า Login ของร้าน</p><table>" + rows + "</table><a href='/api/auth/google'>ทดลองเข้าสู่ระบบด้วย Google</a></main></html>";
+  return new Response(body,{status:200,headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store, max-age=0"}});
 }
 
 async function googleCallback(req: Request, env: Env) {
@@ -852,6 +852,10 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/__oauth-check" && request.method === "GET") {
+      try { return await googleDiagnostic(env); }
+      catch (error) { return new Response("OAuth check failed: " + (error instanceof Error ? error.message : "unknown"),{status:500}); }
+    }
     if (url.pathname.startsWith("/api/")) {
       try { return await handleApi(request,env,ctx); }
       catch (error) {
