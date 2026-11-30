@@ -39,3 +39,7 @@
 
 .payment-select{min-width:145px;max-width:190px;border:1px solid #dbe7ef;background:#fffefa;border-radius:12px;padding:10px 11px;color:#526f88;font:inherit;font-size:11px;outline:none}
 .affiliate-copy{margin-top:12px;width:100%;justify-content:center}
+
+.cart-points{width:150px;min-width:118px;border:1px solid #dce7ee;background:#fffefa;border-radius:12px;padding:11px 12px;color:#58748b;font:inherit;font-size:11px;outline:none}
+.cart-points:focus,.payment-select:focus{border-color:#94bce0;box-shadow:0 0 0 3px #e8f2fa}
+@media(max-width:680px){.cart-points{width:100%;max-width:none}.payment-select{width:100%;max-width:none}}
