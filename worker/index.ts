@@ -145,7 +145,7 @@ async function googleDiagnostic(env: Env) {
     const errorTokens = ["redirect_uri_mismatch","invalid_client","invalid_request","unauthorized_client","access_denied","error 400"];
     const visibleError = errorTokens.find(token=>lowerHtml.includes(token)) || null;
     const authError = target?.searchParams.get("authError") || null;
-    return json({
+    const report = {
       ok:response.status>=200 && response.status<400 && !visibleError && !authError,
       stage:"google_authorize_probe",
       hasClientId:true,
@@ -157,7 +157,9 @@ async function googleDiagnostic(env: Env) {
       googleAuthError:authError ? authError.slice(0,160) : null,
       googlePageTitle:title,
       googleErrorHint:visibleError
-    });
+    };
+    console.log("MEMBER_OAUTH_DIAGNOSTIC",JSON.stringify(report));
+    return json(report);
   } catch (error) {
     return json({ok:false,stage:"google_network_probe",error:error instanceof Error?error.message:"Google connection failed"},502);
   }
