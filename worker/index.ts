@@ -271,6 +271,8 @@ async function createOrder(req: Request, env: Env, user: User) {
 
   const reservedStocks: Array<{productId:string;quantity:number}> = [];
   const reservedSales: Array<{saleItemId:string;quantity:number}> = [];
+  const payWithWallet = user.role==="reseller" && data.paymentMethod==="reseller_wallet";
+  let walletReserved = false;
   const rollbackReservations = async () => {
     for (const row of reservedSales) {
       await env.DB.prepare("UPDATE flash_sale_items SET sold_count=MAX(0,sold_count-?) WHERE id=?")
@@ -279,6 +281,11 @@ async function createOrder(req: Request, env: Env, user: User) {
     for (const row of reservedStocks) {
       await env.DB.prepare("UPDATE products SET stock=stock+? WHERE id=?")
         .bind(row.quantity,row.productId).run();
+    }
+    if (walletReserved) {
+      await env.DB.prepare("UPDATE reseller_wallets SET balance=balance+?,updated_at=datetime('now') WHERE user_id=?")
+        .bind(Math.max(0,Math.floor((subtotal-discount))),user.id).run();
+      walletReserved = false;
     }
   };
 
@@ -308,12 +315,32 @@ async function createOrder(req: Request, env: Env, user: User) {
   const orderNumber = "MB-" + new Date().toISOString().slice(2,10).replace(/-/g,"") + "-" + crypto.randomUUID().slice(0,6).toUpperCase();
   const total = Math.max(0,subtotal-discount);
   const category = prepared.every(v=>v.product.category===prepared[0].product.category) ? prepared[0].product.category : "mixed";
+  if (payWithWallet) {
+    const debit = await env.DB.prepare(
+      "UPDATE reseller_wallets SET balance=balance-?,updated_at=datetime('now') WHERE user_id=? AND balance>=?"
+    ).bind(total,user.id,total).run();
+    if ((debit.meta?.changes||0)!==1) {
+      await rollbackReservations();
+      return fail("เครดิตตัวแทนไม่เพียงพอ กรุณาเติมเครดิตหรือเลือกโอนเงิน",409);
+    }
+    walletReserved = true;
+  }
+  const orderStatus = payWithWallet ? "paid" : "pending_payment";
+  const paymentStatus = payWithWallet ? "paid" : "unpaid";
+  const paymentMethod = payWithWallet ? "reseller_wallet" : "manual_transfer";
   const statements = [
-    env.DB.prepare("INSERT INTO orders(id,order_number,user_id,reseller_id,category,status,payment_status,subtotal,discount_amount,total_amount,coupon_id,customer_note) VALUES(?,?,?,?,?,'pending_payment','unpaid',?,?,?, ?,?)")
-      .bind(orderId,orderNumber,user.id,user.role==="reseller"?user.id:null,category,subtotal,discount,total,couponId,String(data.note||"").slice(0,500)),
-    env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,from_status,to_status,note) VALUES(?,?,?,NULL,'pending_payment','สร้างคำสั่งซื้อ')").bind(id(),orderId,user.id),
-    env.DB.prepare("INSERT INTO payments(id,order_id,amount,method,status) VALUES(?,?,?,'manual_transfer','pending')").bind(id(),orderId,total)
+    env.DB.prepare("INSERT INTO orders(id,order_number,user_id,reseller_id,category,status,payment_status,subtotal,discount_amount,total_amount,coupon_id,customer_note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(orderId,orderNumber,user.id,user.role==="reseller"?user.id:null,category,orderStatus,paymentStatus,subtotal,discount,total,couponId,String(data.note||"").slice(0,500)),
+    env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,from_status,to_status,note) VALUES(?,?,?,?,?,?)")
+      .bind(id(),orderId,user.id,null,orderStatus,payWithWallet?"ชำระเงินด้วยเครดิตตัวแทน":"สร้างคำสั่งซื้อ"),
+    env.DB.prepare("INSERT INTO payments(id,order_id,amount,method,status,paid_at) VALUES(?,?,?,?,?,CASE WHEN ?=1 THEN datetime('now') ELSE NULL END)")
+      .bind(id(),orderId,total,paymentMethod,payWithWallet?"verified":"pending",payWithWallet?1:0)
   ];
+  if (payWithWallet) {
+    statements.push(env.DB.prepare(
+      "INSERT INTO wallet_transactions(id,user_id,amount,type,status,reference_type,reference_id,note) VALUES(?,?,?,'purchase','completed','order',?,'ชำระคำสั่งซื้อด้วยเครดิตตัวแทน')"
+    ).bind(id(),user.id,-total,orderId));
+  }
   if (validAffiliate) {
     statements.push(env.DB.prepare(
       "UPDATE affiliate_visits SET converted_order_id=? WHERE id=(SELECT id FROM affiliate_visits WHERE affiliate_id=? AND converted_order_id IS NULL ORDER BY created_at DESC LIMIT 1)"
@@ -335,11 +362,16 @@ async function createOrder(req: Request, env: Env, user: User) {
     throw error;
   }
 
+  if (payWithWallet) {
+    await awardAffiliateCommission(env,user.id,orderId,total);
+    await processAutomaticDelivery(env,orderId,user);
+    await notify(env,user.id,"ชำระเงินคำสั่งซื้อสำเร็จ","คำสั่งซื้อ "+orderNumber+" ชำระด้วยเครดิตตัวแทนแล้ว","payment","/orders",true);
+  }
   await notify(env,null,"มีคำสั่งซื้อใหม่",orderNumber + " • " + user.name + " • ฿" + (total/100).toFixed(2),"order","/admin/orders");
   for (const adminEmail of (env.ADMIN_EMAILS||"").split(",").map(v=>v.trim()).filter(Boolean)) {
     await sendEmail(env,null,adminEmail,"มีคำสั่งซื้อใหม่ "+orderNumber,"มีคำสั่งซื้อใหม่จาก "+user.name+" ยอดชำระ ฿"+(total/100).toFixed(2)+" กรุณาเข้าระบบหลังบ้านเพื่อตรวจสอบ","admin-new-order");
   }
-  return json({ok:true,orderId,orderNumber,total,status:"pending_payment"},201);
+  return json({ok:true,orderId,orderNumber,total,status:payWithWallet?"paid":"pending_payment",paymentMethod},201);
 }
 
 async function awardOrderBenefits(env: Env, userId: string, orderId: string, totalAmount: number) {
