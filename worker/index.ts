@@ -116,6 +116,46 @@ async function googleStart(req: Request, env: Env) {
     "cache-control":"no-store"
   }});
 }
+async function googleDiagnostic(env: Env) {
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REDIRECT_URI) {
+    return json({ ok:false, stage:"worker_config", hasClientId:!!env.GOOGLE_CLIENT_ID, hasClientSecret:!!env.GOOGLE_CLIENT_SECRET, hasRedirectUri:!!env.GOOGLE_REDIRECT_URI },503);
+  }
+  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  url.searchParams.set("client_id",env.GOOGLE_CLIENT_ID);
+  url.searchParams.set("redirect_uri",env.GOOGLE_REDIRECT_URI);
+  url.searchParams.set("response_type","code");
+  url.searchParams.set("scope","openid email profile");
+  url.searchParams.set("state","diagnostic-state");
+  url.searchParams.set("nonce","diagnostic-nonce");
+  url.searchParams.set("code_challenge","diagnostic-challenge");
+  url.searchParams.set("code_challenge_method","S256");
+  url.searchParams.set("prompt","select_account");
+  try {
+    const response = await fetch(url.toString(),{redirect:"manual",headers:{accept:"text/html"}});
+    const location = response.headers.get("location");
+    const target = location ? new URL(location,url) : null;
+    const html = await response.text();
+    const title = html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i)?.[1]?.replace(/<[^>]*>/g," ").replace(/\\s+/g," ").trim().slice(0,120) || null;
+    const visibleError = html.replace(/<script[\\s\\S]*?<\\/script>/gi," ").replace(/<style[\\s\\S]*?<\\/style>/gi," ").replace(/<[^>]+>/g," ").replace(/\\s+/g," ").match(/(redirect_uri_mismatch|invalid_client|invalid_request|unauthorized_client|access_denied|Error 400[^.]{0,100})/i)?.[1] || null;
+    const authError = target?.searchParams.get("authError") || null;
+    return json({
+      ok:response.status>=200 && response.status<400 && !visibleError && !authError,
+      stage:"google_authorize_probe",
+      hasClientId:true,
+      clientIdFormat:env.GOOGLE_CLIENT_ID.endsWith(".apps.googleusercontent.com"),
+      callbackUri:env.GOOGLE_REDIRECT_URI,
+      googleStatus:response.status,
+      googleLocationHost:target?.host || null,
+      googleLocationPath:target?.pathname || null,
+      googleAuthError:authError ? authError.slice(0,160) : null,
+      googlePageTitle:title,
+      googleErrorHint:visibleError
+    });
+  } catch (error) {
+    return json({ok:false,stage:"google_network_probe",error:error instanceof Error?error.message:"Google connection failed"},502);
+  }
+}
+
 async function googleCallback(req: Request, env: Env) {
   const url = new URL(req.url);
   const state = url.searchParams.get("state");
@@ -228,6 +268,7 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
   const path = url.pathname;
   const method = req.method;
   if (path === "/api/health") return json({ok:true,service:"Member API",database:"Cloudflare D1"});
+  if (path === "/api/auth/google/diagnostic" && method === "GET") return googleDiagnostic(env);
   if (path === "/api/auth/google" && method === "GET") return googleStart(req,env);
   if (path === "/api/auth/google/callback" && method === "GET") return googleCallback(req,env);
   if (method === "POST" && !originAllowed(req)) return fail("คำขอไม่ผ่านการตรวจสอบต้นทาง",403);
