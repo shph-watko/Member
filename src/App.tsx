@@ -69,6 +69,67 @@ function Toast({message,onClose}:{message:string;onClose:()=>void}) {
   return <div className="toast"><CheckCircle2 size={18}/><span>{message}</span><button onClick={onClose} aria-label="ปิด"><X size={16}/></button></div>;
 }
 
+function OrderTrackingModal({orderId,onClose}:{orderId:string|null;onClose:()=>void}) {
+  const [detail,setDetail] = useState<any|null>(null);
+  const [error,setError] = useState("");
+  useEffect(()=>{
+    if(!orderId) return;
+    let active = true;
+    const load = async () => {
+      try {
+        const result = await api("/api/orders/"+orderId);
+        if(active){setDetail(result);setError("");}
+      } catch(e) {
+        if(active) setError(e instanceof Error?e.message:"ไม่สามารถโหลดรายละเอียดออเดอร์ได้");
+      }
+    };
+    void load();
+    const timer = window.setInterval(()=>{void load();},5000);
+    return ()=>{active=false;window.clearInterval(timer);};
+  },[orderId]);
+  if(!orderId) return null;
+  const order = detail?.order;
+  const events = detail?.events||[];
+  const items = detail?.items||[];
+  const deliveries = detail?.deliveries||[];
+  return <div className="modal-backdrop" role="presentation" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}>
+    <section className="modal-card tracking-modal" role="dialog" aria-modal="true" aria-label="ติดตามคำสั่งซื้อ">
+      <button type="button" className="icon-button modal-close" onClick={onClose} aria-label="ปิด"><X size={18}/></button>
+      <div className="modal-mark"><Activity size={20}/></div>
+      <span className="eyebrow">ORDER TRACKING</span>
+      <h2>ติดตามคำสั่งซื้อ</h2>
+      {error&&<p className="tracking-error">{error}</p>}
+      {!order&&!error&&<div className="tracking-loading"><RefreshCw size={18}/> กำลังโหลดข้อมูลคำสั่งซื้อ...</div>}
+      {order&&<>
+        <div className="tracking-summary">
+          <div><small>หมายเลขคำสั่งซื้อ</small><strong>{order.order_number}</strong></div>
+          <div className="tracking-total"><small>ยอดรวม</small><strong>{money(order.total_amount)}</strong></div>
+          <span className={"status-pill "+statusTone(order.status)}>{statusText[order.status]||order.status}</span>
+        </div>
+        <div className="tracking-section">
+          <h3><Package size={16}/> รายการสินค้า</h3>
+          {items.map((item:any)=><div className="tracking-item" key={item.id}>
+            <div><strong>{item.product_name}</strong><small>{categoryText[item.product_category]||item.product_category} · {item.quantity} ชิ้น</small></div>
+            <b>{money(item.total_price)}</b>
+          </div>)}
+        </div>
+        <div className="tracking-section">
+          <h3><Activity size={16}/> ความคืบหน้า</h3>
+          {events.length? <div className="tracking-timeline">{events.map((event:any,index:number)=><div className="tracking-event" key={event.created_at+"-"+index}>
+            <span className="tracking-event-dot">{index===events.length-1?<Check size={13}/>:<span/>}</span>
+            <div><strong>{statusText[event.to_status]||event.to_status}</strong><small>{event.note||"อัปเดตสถานะคำสั่งซื้อ"} · {dateText(event.created_at)}</small></div>
+          </div>)}</div>:<p className="muted">ยังไม่มีประวัติการเปลี่ยนสถานะ</p>}
+        </div>
+        {deliveries.length>0&&<div className="tracking-section"><h3><Download size={16}/> ข้อมูลส่งมอบ</h3>{deliveries.map((delivery:any)=><details className="tracking-delivery" key={delivery.id}><summary>ดูรายละเอียดการส่งมอบ · {dateText(delivery.completed_at||order.updated_at)}</summary><pre>{delivery.result_json||"ไม่มีรายละเอียด"}</pre></details>)}</div>}
+        <p className="tracking-live"><span/> อัปเดตข้อมูลอัตโนมัติทุก 5 วินาที</p>
+      </>}
+      <button type="button" className="outline-button full" onClick={onClose}>ปิดหน้าต่าง</button>
+    </section>
+  </div>;
+}
+
+
+
 function LoginScreen() {
   return <main className="login-shell">
     <div className="login-brand"><div className="brand-mark"><Store size={25}/></div><span>member<span className="brand-dot">.</span></span></div>
@@ -103,6 +164,7 @@ export default function App() {
   const [search,setSearch] = useState("");
   const [category,setCategory] = useState("all");
   const [dialog,setDialog] = useState<DialogState>(null);
+  const [trackingOrder,setTrackingOrder] = useState<string|null>(null);
   const [toast,setToast] = useState("");
   const [loading,setLoading] = useState(false);
   const [cart,setCart] = useState<Record<string,number>>({});
@@ -185,6 +247,17 @@ export default function App() {
   };
   const openProfileEdit = () => setDialog({title:"แก้ไขชื่อสมาชิก",description:"อีเมล Google ใช้เป็นตัวระบุบัญชีและไม่สามารถแก้ไขจากหน้านี้ได้",fields:[{name:"name",label:"ชื่อที่แสดง",placeholder:user?.name}],submitLabel:"บันทึกชื่อ",onSubmit:async d=>{await api("/api/profile",{method:"PATCH",body:JSON.stringify(d)});await refresh();flash("อัปเดตชื่อเรียบร้อย");}});
   const openTicket = () => setDialog({title:"เปิด Ticket ใหม่",description:"ส่งรายละเอียดให้ทีมงานตรวจสอบและตอบกลับ",fields:[{name:"subject",label:"หัวข้อ",placeholder:"เช่น เติมเกมยังไม่เข้า"},{name:"category",label:"ประเภท",placeholder:"order / payment / product / general"},{name:"message",label:"รายละเอียด",placeholder:"อธิบายปัญหาที่พบ"}],onSubmit:async d=>{await api("/api/tickets",{method:"POST",body:JSON.stringify(d)});flash("ส่ง Ticket แล้ว");}});
+  const openTicketThread = async (ticket:any) => {
+    try {
+      const result = await api("/api/tickets/"+ticket.id+"/messages");
+      const transcript = (result.messages||[]).map((message:any)=>message.sender_name+" · "+dateText(message.created_at)+"\\n"+message.message).join("\\n\\n");
+      setDialog({title:"Ticket "+ticket.ticket_number,description:transcript||"ยังไม่มีข้อความใน Ticket นี้",fields:[{name:"message",label:"ข้อความตอบกลับ",placeholder:"พิมพ์ข้อความถึงทีมงานหรือสมาชิก..."}],submitLabel:"ส่งข้อความ",onSubmit:async data=>{
+        await api("/api/tickets/"+ticket.id+"/messages",{method:"POST",body:JSON.stringify(data)});
+        await loadFeature("tickets");
+        flash("ส่งข้อความตอบกลับแล้ว");
+      }});
+    } catch(e) { flash(e instanceof Error?e.message:"เปิด Ticket ไม่สำเร็จ"); }
+  };
   const logout = async () => { await api("/api/auth/logout",{method:"POST",body:"{}"});setUser(null);setPage("home"); };
   const productDialog = () => setDialog({title:"เพิ่มสินค้าใหม่",description:"ราคาและสต็อกให้กรอกเป็นหน่วยสตางค์ เช่น 9900 = 99 บาท",fields:[{name:"name",label:"ชื่อสินค้า",required:true},{name:"category",label:"ประเภท (app / game_topup / font)",required:true},{name:"price",label:"ราคาปลีก (สตางค์)",type:"number"},{name:"reseller_price",label:"ราคาตัวแทน (สตางค์)",type:"number"},{name:"description",label:"รายละเอียด",required:false},{name:"delivery_type",label:"รูปแบบส่งมอบ (manual / auto / api)",required:false}],onSubmit:async d=>{await api("/api/products",{method:"POST",body:JSON.stringify({...d,price:Number(d.price),reseller_price:Number(d.reseller_price)})});await refresh();flash("เพิ่มสินค้าแล้ว");}});
   const openCoupon = () => setDialog({title:"สร้างคูปองส่วนลด",description:"ระบุ fixed สำหรับลดเป็นจำนวนเงิน หรือ percent สำหรับลดเป็นเปอร์เซ็นต์",fields:[{name:"code",label:"รหัสคูปอง"},{name:"title",label:"ชื่อแคมเปญ"},{name:"discountType",label:"ประเภทส่วนลด (fixed / percent)"},{name:"discountValue",label:"มูลค่าส่วนลด",type:"number"},{name:"minOrderAmount",label:"ยอดขั้นต่ำ (สตางค์)",type:"number",required:false}],onSubmit:async d=>{await api("/api/admin/coupons",{method:"POST",body:JSON.stringify(d)});await loadFeature("coupons");flash("สร้างคูปองแล้ว");}});
@@ -235,7 +308,7 @@ export default function App() {
         {cartItems.length>0&&<div className="cart-bar"><input className="cart-coupon" aria-label="รหัสคูปองส่วนลด" value={couponCode} onChange={e=>setCouponCode(e.target.value)} placeholder="รหัสคูปอง (ถ้ามี)"/><div><small>{cartItems.length} รายการในตะกร้า</small><strong>{money(cartTotal)}</strong></div><button className="primary-button" disabled={loading} onClick={placeOrder}>{loading?"กำลังส่งคำสั่งซื้อ":"สั่งซื้อสินค้า"} <ArrowRight size={16}/></button></div>}
       </div>}
 
-      {page==="orders" && <div className="page-stack"><div className="filter-strip"><span><RefreshCw size={14}/> อัปเดตสถานะอัตโนมัติทุก 8 วินาที</span><span>{orders.length} รายการ</span></div><section className="section-card"><div className="order-list">{orders.map(o=><OrderRow key={o.id} order={o} onTrack={()=>setDialog({title:"รายละเอียดคำสั่งซื้อ",description:"รายการนี้อัปเดตสถานะอัตโนมัติในหน้าคำสั่งซื้อ",fields:[{name:"order",label:"เลขออเดอร์",placeholder:o.order_number,required:false},{name:"status",label:"สถานะ",placeholder:statusText[o.status]||o.status,required:false}]})}/>)}</div>{orders.length===0&&<Empty title="ไม่พบคำสั่งซื้อ" sub="เมื่อคุณสั่งซื้อสินค้า รายการจะแสดงตรงนี้" icon={Receipt}/>}</section></div>}
+      {page==="orders" && <div className="page-stack"><div className="filter-strip"><span><RefreshCw size={14}/> อัปเดตสถานะอัตโนมัติทุก 8 วินาที</span><span>{orders.length} รายการ</span></div><section className="section-card"><div className="order-list">{orders.map(o=><OrderRow key={o.id} order={o} onTrack={()=>setTrackingOrder(o.id)}/>)}</div>{orders.length===0&&<Empty title="ไม่พบคำสั่งซื้อ" sub="เมื่อคุณสั่งซื้อสินค้า รายการจะแสดงตรงนี้" icon={Receipt}/>}</section></div>}
 
       {page==="wallet" && <div className="page-stack"><section className="balance-panel"><span>คะแนนสะสมของคุณ</span><strong>{(user.points_balance||0).toLocaleString("th-TH")} <small>คะแนน</small></strong><p>สะสมจากคำสั่งซื้อที่สำเร็จและแลกสิทธิพิเศษตามระดับสมาชิก</p><button className="light-button" onClick={()=>go("points")}>ดูประวัติคะแนน <ArrowRight size={15}/></button></section>{isReseller&&<section className="section-card"><div className="section-heading"><h2>พื้นที่ตัวแทน</h2><button className="text-button" onClick={()=>go("reseller")}>ภาพรวม</button></div><div className="quick-grid">{[{label:"เครดิตตัวแทน",icon:Wallet,page:"reseller-wallet" as Page},{label:"ยอดขายและกำไร",icon:TrendingUp,page:"reseller-sales" as Page},{label:"ลูกค้าที่แนะนำ",icon:Users,page:"reseller-customers" as Page},{label:"ถอนเครดิต",icon:ArrowUpRight,page:"reseller-withdrawals" as Page},{label:"ลิงก์โปรโมชั่น",icon:Percent,page:"reseller-promos" as Page}].map(x=><button className="quick-tile" key={x.label} onClick={()=>go(x.page)}><x.icon size={20}/><span>{x.label}</span><ChevronRight size={15}/></button>)}</div></section>}<div className="quick-grid">{[{label:"ระดับ VIP",icon:Trophy,page:"vip" as Page},{label:"คูปองของฉัน",icon:Ticket,page:"coupons" as Page},{label:"Affiliate",icon:TrendingUp,page:"affiliate" as Page},{label:"คืนเงิน / เคลม",icon:RefreshCw,page:"refunds" as Page}].map(x=><button className="quick-tile" key={x.label} onClick={()=>go(x.page)}><x.icon size={20}/><span>{x.label}</span><ChevronRight size={15}/></button>)}</div></div>}
 
@@ -270,9 +343,10 @@ export default function App() {
 
       {page==="more" && <div className="page-stack">{featureGroups.map(group=><section className="section-card" key={group.title}><div className="section-heading"><h2>{group.title}</h2></div><div className="feature-grid">{group.items.map(([id,label,Icon])=><button key={id} className="feature-tile" onClick={()=>go(id as Page)}><span className="feature-icon"><Icon size={20}/></span><span>{label}</span><ChevronRight size={15}/></button>)}</div></section>)}</div>}
 
-      {["coupons","points","vip","reviews","affiliate","flash-sales","tickets","refunds","activity","delivery","anomalies","reseller","tracking","order-types","my-products","notifications","inventory","finance","reseller-admin","support-admin","reports","settings","notifications-admin","reseller-wallet","reseller-sales","reseller-customers","reseller-promos","reseller-withdrawals"].includes(page) && <FeaturePage page={page} rows={featureRows} label={featureLabel||pageTitle[page]} isAdmin={!!isAdmin} onTicket={openTicket} onCoupon={openCoupon} onFlash={openFlashSale} onReview={openReview} onRefund={openRefund} onAnnounce={openAnnouncement} onRefresh={()=>loadFeature(page)} onGo={go} onToast={flash}/>}
+      {["coupons","points","vip","reviews","affiliate","flash-sales","tickets","refunds","activity","delivery","anomalies","reseller","tracking","order-types","my-products","notifications","inventory","finance","reseller-admin","support-admin","reports","settings","notifications-admin","reseller-wallet","reseller-sales","reseller-customers","reseller-promos","reseller-withdrawals"].includes(page) && <FeaturePage page={page} rows={featureRows} label={featureLabel||pageTitle[page]} isAdmin={!!isAdmin} onTicket={openTicket} onTicketThread={openTicketThread} onCoupon={openCoupon} onFlash={openFlashSale} onReview={openReview} onRefund={openRefund} onAnnounce={openAnnouncement} onRefresh={()=>loadFeature(page)} onGo={go} onToast={flash}/>}
     </main>
     <nav className="bottom-nav" aria-label="เมนูหลัก">{bottomNav.map(item=><button key={item.id} className={page===item.id?"active":""} onClick={()=>go(item.id)}><item.icon size={20}/><span>{item.label}</span></button>)}</nav>
+    <OrderTrackingModal orderId={trackingOrder} onClose={()=>setTrackingOrder(null)}/>
     <Modal dialog={dialog} onClose={()=>setDialog(null)}/>
     <Toast message={toast} onClose={()=>setToast("")}/>
   </div>;
@@ -285,7 +359,7 @@ function SettingRow({icon:Icon,label,onClick,danger=false}:{icon:typeof Home;lab
   return <button className={"setting-row "+(danger?"danger":"")} onClick={onClick}><Icon size={18}/><span>{label}</span><ChevronRight size={16}/></button>;
 }
 
-function FeaturePage({page,rows,label,isAdmin,onTicket,onCoupon,onFlash,onReview,onRefund,onAnnounce,onRefresh,onGo,onToast}:{page:Page;rows:any[];label:string;isAdmin:boolean;onTicket:()=>void;onCoupon:()=>void;onFlash:()=>void;onReview:()=>void;onRefund:()=>void;onAnnounce:()=>void;onRefresh:()=>void;onGo:(p:Page)=>void;onToast:(s:string)=>void}) {
+function FeaturePage({page,rows,label,isAdmin,onTicket,onTicketThread,onCoupon,onFlash,onReview,onRefund,onAnnounce,onRefresh,onGo,onToast}:{page:Page;rows:any[];label:string;isAdmin:boolean;onTicket:()=>void;onTicketThread:(ticket:any)=>void;onCoupon:()=>void;onFlash:()=>void;onReview:()=>void;onRefund:()=>void;onAnnounce:()=>void;onRefresh:()=>void;onGo:(p:Page)=>void;onToast:(s:string)=>void}) {
   const desc:Record<string,string> = {
     coupons:"สร้างและจัดการรหัสส่วนลด รวมถึงดูจำนวนครั้งที่ใช้งาน",points:"ดูคะแนนสะสมและประวัติการได้รับหรือใช้คะแนน",vip:"กำหนดระดับ Bronze, Silver, Gold และ Platinum ตามยอดซื้อสะสม",reviews:"รีวิวสินค้าจะแสดงหลังตรวจสอบและอนุมัติ",affiliate:"ลิงก์แนะนำสินค้าและติดตามยอดผู้เข้าชม", "flash-sales":"กำหนดช่วงเวลาและราคาพิเศษของสินค้า",tickets:"ติดตามการแจ้งปัญหาและการตอบกลับจากแอดมิน",refunds:"ตรวจสอบคำขอคืนเงินและเคลมสินค้า",activity:"บันทึกการเปลี่ยนแปลงของแอดมินและรายการสำคัญ",delivery:"งานส่งมอบสินค้าอัตโนมัติและประวัติการดำเนินการ",anomalies:"ค้นหาออเดอร์ที่ค้างเกินเวลาที่กำหนด",reseller:"ดูเครดิต รายได้ และสถานะตัวแทน",tracking:"สถานะออเดอร์จะรีเฟรชอัตโนมัติในหน้าคำสั่งซื้อ", "order-types":"คำสั่งซื้อแยกตามหมวดแอพ เติมเกม และฟอนต์","my-products":"สินค้าดิจิทัลที่ได้รับแล้วและรายการดาวน์โหลด","notifications":"กล่องแจ้งเตือนคำสั่งซื้อและข่าวสาร","inventory":"ดูจำนวนสต็อก โค้ด License และสินค้าใกล้หมด","finance":"สรุปยอดขาย ธุรกรรมตัวแทน และคำขอที่รอตรวจสอบ","reseller-admin":"ตรวจสอบและอนุมัติตัวแทนจำหน่าย","support-admin":"ติดตาม Ticket และประวัติการติดต่อ","reports":"ยอดขายตามวัน ประเภทสินค้า และสินค้าขายดี","settings":"ตั้งค่าชื่อร้าน อีเมล และค่าการทำงานของระบบ","notifications-admin":"ส่งประกาศและแจ้งเตือนให้สมาชิก","reseller-wallet":"ดูเครดิตและประวัติเติมเงิน/ใช้เครดิต","reseller-sales":"ดูยอดขายและธุรกรรมที่เกี่ยวข้องกับตัวแทน","reseller-customers":"รายชื่อลูกค้าที่มาจากลิงก์แนะนำ","reseller-promos":"ดูรหัสแนะนำและลิงก์ Affiliate","reseller-withdrawals":"ยื่นคำขอถอนเครดิตและติดตามสถานะ"
   };
@@ -311,7 +385,7 @@ function FeaturePage({page,rows,label,isAdmin,onTicket,onCoupon,onFlash,onReview
       {page==="vip"&&<section className="vip-grid">{["Bronze","Silver","Gold","Platinum"].map((name,i)=><div className={"vip-card vip-"+name.toLowerCase()} key={name}><Trophy size={22}/><strong>{name}</strong><small>ยอดซื้อสะสม {["0","3,000","10,000","30,000"][i]} บาท</small><span>คะแนน x{[1,1.2,1.5,2][i]}</span></div>)}</section>}
       {page==="affiliate"&&<section className="section-card"><div className="section-heading"><h2>ลิงก์แนะนำของคุณ</h2></div>{showRows&&<div className="affiliate-code">{String((data[0] as any).referral_code||"กำลังสร้างลิงก์...")}</div>}<p className="muted">แชร์ลิงก์ให้ผู้สนใจเข้าชมร้าน และตรวจสอบคอมมิชชันตามคำสั่งซื้อที่เข้าเงื่อนไข</p></section>}
       {page==="points"&&<section className="section-card"><div className="section-heading"><h2>ประวัติคะแนน</h2></div>{showRows?data.map((r:any,i)=><div className="data-row" key={r.id||i}><div><strong>{r.note||r.type||"รายการคะแนน"}</strong><small>{r.created_at?dateText(r.created_at):""}</small></div><b>{r.points>0?"+":""}{r.points||0} คะแนน</b></div>):<Empty title="ยังไม่มีรายการคะแนน" sub="คะแนนจะสะสมเมื่อคำสั่งซื้อได้รับการยืนยันสำเร็จ" icon={Gift}/>}</section>}
-      {showRows&&<section className="section-card"><div className="section-heading"><h2>รายการล่าสุด</h2><span className="muted small-text">{data.length} รายการ</span></div>{data.map((r:any,i)=><div className="data-row" key={r.id||i}><div><strong>{r.title||r.subject||r.product_name||r.ticket_number||r.claim_number||r.order_number||r.code||r.name||r.key||r.category||r.type||r.day||r.summary||r.action||r.status||"รายการ"}</strong><small>{r.body||r.reason||r.email||r.order_number||r.value||r.note||r.summary||r.action||r.created_at||""}{r.stock!==undefined?" · สต็อก "+r.stock:""}{r.available_licenses!==undefined?" · License พร้อมใช้ "+r.available_licenses:""}{r.amount!==undefined?" · "+money(r.amount):""}{r.total_amount!==undefined?" · "+money(r.total_amount):""}{r.sales!==undefined?" · ยอดขาย "+money(r.sales):""}{r.total!==undefined?" · ยอดขาย "+money(r.total):""}{r.balance!==undefined?" · คงเหลือ "+money(r.balance):""}{r.count!==undefined?" · จำนวน "+r.count:""}{r.orders!==undefined?" · "+r.orders+" ออเดอร์":""}</small>{r.download_url&&<a className="mini-action" href={r.download_url} target="_blank" rel="noreferrer">ดาวน์โหลดสินค้า</a>}{r.delivery_json&&<details className="delivery-details"><summary>ดูข้อมูลส่งมอบ</summary><code>{r.delivery_json}</code></details>}</div><div className="row-actions"><span className={"status-pill "+statusTone(r.status||"pending")}>{r.status||"บันทึกแล้ว"}</span>{page==="reseller-admin"&&r.status==="pending"&&<><button className="mini-action" onClick={()=>api("/api/admin/resellers/"+r.id,{method:"PATCH",body:JSON.stringify({status:"approved"})}).then(onRefresh).then(()=>onToast("อนุมัติตัวแทนแล้ว")).catch(e=>onToast(e.message))}>อนุมัติ</button><button className="mini-action danger" onClick={()=>api("/api/admin/resellers/"+r.id,{method:"PATCH",body:JSON.stringify({status:"rejected"})}).then(onRefresh).then(()=>onToast("ปฏิเสธคำขอแล้ว")).catch(e=>onToast(e.message))}>ปฏิเสธ</button></>}{page==="refunds"&&isAdmin&&r.status==="pending"&&<><button className="mini-action" onClick={()=>api("/api/admin/refunds/"+r.id,{method:"PATCH",body:JSON.stringify({status:"approved"})}).then(onRefresh).then(()=>onToast("อนุมัติคำขอเคลมแล้ว")).catch(e=>onToast(e.message))}>อนุมัติ</button><button className="mini-action danger" onClick={()=>api("/api/admin/refunds/"+r.id,{method:"PATCH",body:JSON.stringify({status:"rejected"})}).then(onRefresh).then(()=>onToast("ปฏิเสธคำขอแล้ว")).catch(e=>onToast(e.message))}>ปฏิเสธ</button></>}{page==="reviews"&&isAdmin&&r.status==="pending"&&<button className="mini-action" onClick={()=>api("/api/admin/reviews/"+r.id,{method:"PATCH",body:JSON.stringify({status:"published"})}).then(onRefresh).then(()=>onToast("เผยแพร่รีวิวแล้ว")).catch(e=>onToast(e.message))}>เผยแพร่</button>}{page==="finance"&&r.status==="pending"&&<button className="mini-action" onClick={()=>api("/api/admin/wallet-transactions/"+r.id,{method:"PATCH",body:JSON.stringify({status:"approved"})}).then(onRefresh).then(()=>onToast("อนุมัติธุรกรรมแล้ว")).catch(e=>onToast(e.message))}>อนุมัติ</button>}</div></div>)}</section>}
+      {showRows&&<section className="section-card"><div className="section-heading"><h2>รายการล่าสุด</h2><span className="muted small-text">{data.length} รายการ</span></div>{data.map((r:any,i)=><div className="data-row" key={r.id||i}><div><strong>{r.title||r.subject||r.product_name||r.ticket_number||r.claim_number||r.order_number||r.code||r.name||r.key||r.category||r.type||r.day||r.summary||r.action||r.status||"รายการ"}</strong><small>{r.body||r.reason||r.email||r.order_number||r.value||r.note||r.summary||r.action||r.created_at||""}{r.stock!==undefined?" · สต็อก "+r.stock:""}{r.available_licenses!==undefined?" · License พร้อมใช้ "+r.available_licenses:""}{r.amount!==undefined?" · "+money(r.amount):""}{r.total_amount!==undefined?" · "+money(r.total_amount):""}{r.sales!==undefined?" · ยอดขาย "+money(r.sales):""}{r.total!==undefined?" · ยอดขาย "+money(r.total):""}{r.balance!==undefined?" · คงเหลือ "+money(r.balance):""}{r.count!==undefined?" · จำนวน "+r.count:""}{r.orders!==undefined?" · "+r.orders+" ออเดอร์":""}</small>{r.download_url&&<a className="mini-action" href={r.download_url} target="_blank" rel="noreferrer">ดาวน์โหลดสินค้า</a>}{r.delivery_json&&<details className="delivery-details"><summary>ดูข้อมูลส่งมอบ</summary><code>{r.delivery_json}</code></details>}</div><div className="row-actions"><span className={"status-pill "+statusTone(r.status||"pending")}>{r.status||"บันทึกแล้ว"}</span>{page==="reseller-admin"&&r.status==="pending"&&<><button className="mini-action" onClick={()=>api("/api/admin/resellers/"+r.id,{method:"PATCH",body:JSON.stringify({status:"approved"})}).then(onRefresh).then(()=>onToast("อนุมัติตัวแทนแล้ว")).catch(e=>onToast(e.message))}>อนุมัติ</button><button className="mini-action danger" onClick={()=>api("/api/admin/resellers/"+r.id,{method:"PATCH",body:JSON.stringify({status:"rejected"})}).then(onRefresh).then(()=>onToast("ปฏิเสธคำขอแล้ว")).catch(e=>onToast(e.message))}>ปฏิเสธ</button></>}{page==="refunds"&&isAdmin&&r.status==="pending"&&<><button className="mini-action" onClick={()=>api("/api/admin/refunds/"+r.id,{method:"PATCH",body:JSON.stringify({status:"approved"})}).then(onRefresh).then(()=>onToast("อนุมัติคำขอเคลมแล้ว")).catch(e=>onToast(e.message))}>อนุมัติ</button><button className="mini-action danger" onClick={()=>api("/api/admin/refunds/"+r.id,{method:"PATCH",body:JSON.stringify({status:"rejected"})}).then(onRefresh).then(()=>onToast("ปฏิเสธคำขอแล้ว")).catch(e=>onToast(e.message))}>ปฏิเสธ</button></>}{page==="reviews"&&isAdmin&&r.status==="pending"&&<button className="mini-action" onClick={()=>api("/api/admin/reviews/"+r.id,{method:"PATCH",body:JSON.stringify({status:"published"})}).then(onRefresh).then(()=>onToast("เผยแพร่รีวิวแล้ว")).catch(e=>onToast(e.message))}>เผยแพร่</button>}{page==="finance"&&r.status==="pending"&&<button className="mini-action" onClick={()=>api("/api/admin/wallet-transactions/"+r.id,{method:"PATCH",body:JSON.stringify({status:"approved"})}).then(onRefresh).then(()=>onToast("อนุมัติธุรกรรมแล้ว")).catch(e=>onToast(e.message))}>อนุมัติ</button>}{page==="tickets"&&<button className="mini-action" onClick={()=>onTicketThread(r)}>เปิด Ticket</button>}</div></div>)}</section>}
       {!showRows&&page!=="vip"&&page!=="affiliate"&&<section className="section-card"><Empty title="ยังไม่มีข้อมูลในส่วนนี้" sub={desc[page]||"รายการจะปรากฏเมื่อมีการใช้งาน"} icon={page==="tickets"?LifeBuoy:page==="refunds"?RefreshCw:page==="anomalies"?CircleAlert:FileText}/></section>}
     </>}
   </div>;
