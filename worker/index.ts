@@ -362,9 +362,9 @@ async function processAutomaticDelivery(env: Env, orderId: string, actor: User |
   if (!order) return {hasAuto:false,ready:false,blocked:false};
 
   const rows = await env.DB.prepare(
-    "SELECT oi.id,oi.product_id,oi.product_name,oi.delivery_payload,p.delivery_type,p.download_url " +
+    "SELECT oi.id,oi.product_id,oi.product_name,oi.quantity,oi.delivery_payload,p.delivery_type,p.download_url " +
     "FROM order_items oi JOIN products p ON p.id=oi.product_id WHERE oi.order_id=?"
-  ).bind(orderId).all<{id:string;product_id:string;product_name:string;delivery_payload:string|null;delivery_type:string;download_url:string|null}>();
+  ).bind(orderId).all<{id:string;product_id:string;product_name:string;quantity:number;delivery_payload:string|null;delivery_type:string;download_url:string|null}>();
 
   const allItems = rows.results||[];
   const autoItems = allItems.filter(item=>item.delivery_type==="auto");
@@ -385,14 +385,19 @@ async function processAutomaticDelivery(env: Env, orderId: string, actor: User |
         if (link.protocol === "https:") payload = {itemId:item.id,productName:item.product_name,type:"download",value:item.download_url};
       } catch { /* invalid link */ }
     } else {
-      const license = await env.DB.prepare(
-        "SELECT id,secret_value FROM product_licenses WHERE product_id=? AND status='available' ORDER BY created_at ASC LIMIT 1"
-      ).bind(item.product_id).first<{id:string;secret_value:string}>();
-      if (license) {
+      const licenseValues: string[] = [];
+      for (let index=0; index<Math.max(1,item.quantity); index++) {
+        const license = await env.DB.prepare(
+          "SELECT id,secret_value FROM product_licenses WHERE product_id=? AND status='available' ORDER BY created_at ASC LIMIT 1"
+        ).bind(item.product_id).first<{id:string;secret_value:string}>();
+        if (!license) break;
         const assigned = await env.DB.prepare(
           "UPDATE product_licenses SET status='delivered',order_id=?,delivered_at=datetime('now') WHERE id=? AND status='available'"
         ).bind(orderId,license.id).run();
-        if ((assigned.meta?.changes||0) === 1) payload = {itemId:item.id,productName:item.product_name,type:"license",value:license.secret_value};
+        if ((assigned.meta?.changes||0) === 1) licenseValues.push(license.secret_value);
+      }
+      if (licenseValues.length === Math.max(1,item.quantity)) {
+        payload = {itemId:item.id,productName:item.product_name,type:"license",values:JSON.stringify(licenseValues)};
       }
     }
 
@@ -781,7 +786,7 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
       : await env.DB.prepare("SELECT * FROM tickets WHERE user_id=? ORDER BY created_at DESC LIMIT 100").bind(user.id).all();
     return json({ok:true,tickets:rows.results||[]});
   }
-  const ticketMessages = path.match(/^\\/api\\/tickets\\/([^/]+)\\/messages$/);
+    const ticketMessages = path.match(/^\/api\/tickets\/([^/]+)\/messages$/);
   if (ticketMessages && method === "GET") {
     if (!user) return fail("กรุณาเข้าสู่ระบบ",401);
     const ticket = await env.DB.prepare("SELECT id,user_id FROM tickets WHERE id=?").bind(ticketMessages[1]).first<{id:string;user_id:string}>();
