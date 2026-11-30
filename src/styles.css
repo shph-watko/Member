@@ -36,3 +36,6 @@
 .sale-label{display:inline-flex!important;width:max-content;align-items:center;margin-top:4px!important;padding:3px 6px;border-radius:6px;background:#fff1e8;color:#c77a56!important;font-size:8px!important;font-weight:800;letter-spacing:.5px}
 .order-category-tabs{margin:0 0 15px;overflow-x:auto;flex-wrap:nowrap;padding-bottom:5px}
 .order-category-tabs button{white-space:nowrap;flex:none}
+
+.payment-select{min-width:145px;max-width:190px;border:1px solid #dbe7ef;background:#fffefa;border-radius:12px;padding:10px 11px;color:#526f88;font:inherit;font-size:11px;outline:none}
+.affiliate-copy{margin-top:12px;width:100%;justify-content:center}
